@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -26,6 +27,9 @@ const (
 	// it limits the memory uploads can use to 64 MB.
 	pieceBytes = 8 << 20
 	maxPieces  = 8
+
+	// pieceTime is enough for a piece at 30 KB per second.
+	pieceTime = 5 * time.Minute
 
 	// uploadTime stays below the week after which Google forgets an upload.
 	uploadTime = 6 * 24 * time.Hour
@@ -75,23 +79,25 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) beginUpload(ctx context.Context, u store.Upload, mimeType string) (progressJSON, error) {
-	if u.FolderID != "" {
-		if folder, err := s.Store.File(ctx, u.AccountID, u.FolderID); err != nil || !folder.IsFolder {
-			return progressJSON{}, cmp.Or(err, storage.ErrNotFound)
-		}
-	}
-	unchanged, err := s.Store.HasFile(ctx, u)
-	if err != nil || unchanged {
-		return progressJSON{Received: u.Size, Done: true, Unchanged: true}, err
-	}
+	// Two tabs starting the same file must end up with one upload.
+	defer s.starts.lock(fmt.Sprintf("%q", []any{u.AccountID, u.FolderID, u.Name, u.Size, u.Modified.UnixMilli()}))()
+
+	// An unfinished upload comes before the file list: its file can already be
+	// listed without having been compared.
 	earlier, err := s.Store.FindUpload(ctx, u)
 	if err == nil {
-		progress, err := s.askProgress(ctx, earlier.ID)
-		if !errors.Is(err, errRestart) && !errors.Is(err, storage.ErrNotFound) {
-			return progress, err
+		var progress progressJSON
+		progress, err = s.askProgress(ctx, earlier.ID)
+		if err == nil {
+			return progress, nil
 		}
-	} else if !errors.Is(err, storage.ErrNotFound) {
+	}
+	if !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, errRestart) &&
+		!errors.Is(err, errDamaged) && !errors.Is(err, storage.ErrFull) {
 		return progressJSON{}, err
+	}
+	if unchanged, err := s.isUnchanged(ctx, u); err != nil || unchanged {
+		return progressJSON{Received: u.Size, Done: true, Unchanged: true}, err
 	}
 
 	if u.AccountID == "" {
@@ -102,6 +108,11 @@ func (s *server) beginUpload(ctx context.Context, u store.Upload, mimeType strin
 	adapter, err := s.adapterByID(ctx, u.AccountID)
 	if err != nil {
 		return progressJSON{}, err
+	}
+	if u.FolderID != "" { // a file put into a trashed folder would be lost
+		if folder, err := adapter.Stat(ctx, u.FolderID); err != nil || !folder.IsFolder {
+			return progressJSON{}, cmp.Or(err, storage.ErrNotFound)
+		}
 	}
 	u.ID = rand.Text()
 	u.Session, err = adapter.StartUpload(ctx, storage.NewFile{
@@ -115,6 +126,32 @@ func (s *server) beginUpload(ctx context.Context, u store.Upload, mimeType strin
 	}
 	now := s.Now()
 	return progressJSON{ID: u.ID}, s.Store.AddUpload(ctx, u, now, now.Add(-uploadTime))
+}
+
+// isUnchanged reports whether the same file is already there. The saved list
+// can be out of date, so the storage has the last word.
+func (s *server) isUnchanged(ctx context.Context, u store.Upload) (bool, error) {
+	found, err := s.Store.FindFiles(ctx, u)
+	if err != nil {
+		return false, err
+	}
+	for _, f := range found {
+		adapter, err := s.adapterByID(ctx, f.AccountID)
+		if err != nil {
+			return false, err
+		}
+		now, err := adapter.Stat(ctx, f.ID)
+		if err == nil && now == f.File {
+			return true, nil
+		}
+		if errors.Is(err, storage.ErrNotFound) {
+			err = s.Store.RemoveFile(ctx, f.AccountID, f.ID)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // roomiest returns the account with the most free space.
@@ -181,6 +218,11 @@ func (s *server) uploadPiece(w http.ResponseWriter, r *http.Request) {
 	case <-r.Context().Done():
 		return
 	}
+	// A stalled browser must not keep its place forever. Not every connection
+	// supports this, and then there is nothing to do about it.
+	control := http.NewResponseController(w)
+	_ = control.SetReadDeadline(time.Now().Add(pieceTime))
+	defer func() { _ = control.SetReadDeadline(time.Time{}) }()
 	piece, err := io.ReadAll(http.MaxBytesReader(w, r.Body, pieceBytes))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "This piece did not arrive completely.")
@@ -202,6 +244,10 @@ func (s *server) passOn(ctx context.Context, id string, offset int64, piece []by
 	}
 	if offset != u.Received { // sent twice, or from two tabs: say where we are
 		return progressJSON{ID: u.ID, Received: u.Received}, nil
+	}
+	if len(u.Hashes) > stateSize { // the last piece never got an answer
+		progress, err := adapter.UploadProgress(ctx, u.Session, u.Size)
+		return s.settle(ctx, adapter, u, progress, err)
 	}
 	step, end := adapter.PieceSize(), offset+int64(len(piece))
 	if end > u.Size || (end < u.Size && (len(piece) == 0 || int64(len(piece))%step != 0)) {
@@ -229,39 +275,53 @@ func (s *server) settle(ctx context.Context, adapter storage.Adapter, u store.Up
 	// The storage has already acted, so record it even if the browser is gone.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if errors.Is(err, storage.ErrSessionExpired) {
-		return progressJSON{}, cmp.Or(s.Store.RemoveUpload(ctx, u.ID), errRestart)
+	restart := func(why error) (progressJSON, error) {
+		return progressJSON{}, cmp.Or(s.Store.RemoveUpload(ctx, u.ID), why)
+	}
+	switch {
+	case errors.Is(err, storage.ErrSessionExpired):
+		return restart(errRestart)
+	case errors.Is(err, storage.ErrFull): // next time another account can be chosen
+		return restart(err)
+	case err != nil:
+		return progressJSON{}, err
+	}
+	state, err := hashAt(u, p.Received, adapter.PieceSize())
+	if err != nil {
+		return restart(err)
+	}
+	if p.File == nil {
+		u.Received, u.HashedFrom, u.Hashes = p.Received, p.Received, state
+		return progressJSON{ID: u.ID, Received: u.Received}, s.Store.SaveProgress(ctx, u)
+	}
+
+	// A finished session keeps answering with its file, even from the trash.
+	file, err := adapter.Stat(ctx, p.File.ID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return restart(errRestart)
 	}
 	if err != nil {
 		return progressJSON{}, err
 	}
-	state, err := hashAt(u, p.Received, adapter.PieceSize())
-	if p.File == nil {
-		if err != nil {
-			return progressJSON{}, cmp.Or(s.Store.RemoveUpload(ctx, u.ID), err)
-		}
-		u.Received = p.Received
-		return progressJSON{ID: u.ID, Received: u.Received}, s.Store.SaveProgress(ctx, u)
+	sum, err := finishHash(state)
+	if err != nil {
+		return progressJSON{}, err
 	}
-	var sum string
-	if err == nil {
-		sum, err = finishHash(state)
-	}
-	// A checksum that is missing says nothing about the copy, so it is not
-	// treated as damage; the size still has to match.
-	if err != nil || p.File.Size != u.Size || (p.File.SHA256 != "" && p.File.SHA256 != sum) {
-		log.Printf("upload %s: sent %d bytes with checksum %q (%v), stored %d with %q",
-			u.ID, u.Size, sum, err, p.File.Size, p.File.SHA256)
+	if file.Size != u.Size || (file.SHA256 != "" && file.SHA256 != sum) {
+		log.Printf("upload %s: sent %d bytes with checksum %s, stored %d with %s", u.ID, u.Size, sum, file.Size, file.SHA256)
 		// Forget it only once the bad copy is gone, so asking again tries again.
-		if err := adapter.Trash(ctx, p.File.ID); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		if err := adapter.Trash(ctx, file.ID); err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return progressJSON{}, err
 		}
-		return progressJSON{}, cmp.Or(s.Store.RemoveUpload(ctx, u.ID), errDamaged)
+		if err := s.Store.RemoveFile(ctx, u.AccountID, file.ID); err != nil {
+			return progressJSON{}, err
+		}
+		return restart(errDamaged)
 	}
-	if p.File.SHA256 == "" {
+	if file.SHA256 == "" { // says nothing about the copy, so it isn't damage
 		log.Printf("upload %s: stored without a checksum, compared the size only", u.ID)
 	}
-	return progressJSON{ID: u.ID, Received: u.Size, Done: true}, s.Store.FinishUpload(ctx, u, *p.File)
+	return progressJSON{ID: u.ID, Received: u.Size, Done: true}, s.Store.FinishUpload(ctx, u, file)
 }
 
 func (s *server) cancelUpload(w http.ResponseWriter, r *http.Request) {
@@ -285,8 +345,8 @@ func (s *server) upload(ctx context.Context, id string) (store.Upload, storage.A
 	return u, adapter, err
 }
 
-// uploadError answers with a status the browser acts on: 503 means try this
-// piece again, 410 means start the file again, anything else is final.
+// uploadError answers with a status the browser acts on: 503 means ask for
+// the progress and go on, 410 means start the file again, anything else is final.
 func uploadError(w http.ResponseWriter, action string, err error) {
 	switch {
 	case errors.Is(err, errRestart):
@@ -306,6 +366,15 @@ func uploadError(w http.ResponseWriter, action string, err error) {
 		writeError(w, http.StatusServiceUnavailable, "Google can't be reached right now.")
 	}
 }
+
+// stateSize is the length of one saved checksum state.
+var stateSize = func() int {
+	state, err := hashSteps(nil, nil, 1)
+	if err != nil {
+		panic(err) // SHA-256 states can always be saved
+	}
+	return len(state)
+}()
 
 // hashSteps continues a checksum over a piece and returns its state at the
 // start, after every step and at the end.
@@ -335,11 +404,7 @@ func hashSteps(start, piece []byte, step int64) ([]byte, error) {
 // hashAt returns the checksum's state at a position, or errRestart when it was
 // never known there.
 func hashAt(u store.Upload, position, step int64) ([]byte, error) {
-	empty, err := sha256.New().(encoding.BinaryMarshaler).MarshalBinary()
-	if err != nil {
-		return nil, err
-	}
-	size := int64(len(empty))
+	size := int64(stateSize)
 	index := (position - u.HashedFrom) / step
 	if (position-u.HashedFrom)%step != 0 {
 		if position != u.Size {

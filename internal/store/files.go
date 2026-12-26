@@ -139,10 +139,11 @@ func (s *Store) File(ctx context.Context, accountID, id string) (storage.File, e
 	return f, err
 }
 
-func scanFile(row interface{ Scan(...any) error }) (storage.File, error) {
+// scanFile reads fileColumns, after any columns that come first.
+func scanFile(row interface{ Scan(...any) error }, first ...any) (storage.File, error) {
 	var f storage.File
 	var modified int64
-	err := row.Scan(&f.ID, &f.ParentID, &f.Name, &f.MIMEType, &f.IsFolder, &f.Size, &modified, &f.SHA256, &f.WebURL)
+	err := row.Scan(append(first, &f.ID, &f.ParentID, &f.Name, &f.MIMEType, &f.IsFolder, &f.Size, &modified, &f.SHA256, &f.WebURL)...)
 	f.Modified = time.UnixMilli(modified).UTC()
 	return f, err
 }

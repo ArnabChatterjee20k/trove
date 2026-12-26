@@ -33,6 +33,7 @@ type server struct {
 	adapters adapters
 	syncs    locks         // by account ID
 	uploads  locks         // by upload ID
+	starts   locks         // by the file being uploaded
 	pieces   chan struct{} // limits how many pieces are in memory
 }
 

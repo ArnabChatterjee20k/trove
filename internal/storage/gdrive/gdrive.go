@@ -168,6 +168,23 @@ func (d *Drive) root(ctx context.Context) (string, error) {
 	return d.rootID, nil
 }
 
+// Stat implements storage.Adapter.
+func (d *Drive) Stat(ctx context.Context, id string) (storage.File, error) {
+	var f struct {
+		fileJSON
+		Trashed bool `json:"trashed"`
+	}
+	err := d.getJSON(ctx, "/drive/v3/files/"+url.PathEscape(id), url.Values{"fields": {"trashed," + fileFields}}, &f)
+	if err != nil {
+		return storage.File{}, err
+	}
+	if f.Trashed {
+		return storage.File{}, storage.ErrNotFound
+	}
+	root, err := d.root(ctx)
+	return f.toFile(root), err
+}
+
 // Open implements storage.Adapter.
 func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, int64, error) {
 	resp, err := d.get(ctx, "/drive/v3/files/"+url.PathEscape(id)+"?alt=media")
@@ -266,11 +283,13 @@ func (d *Drive) putPiece(ctx context.Context, session, contentRange string, piec
 		}
 		file := f.toFile(root)
 		return storage.Progress{Received: file.Size, File: &file}, nil
-	case http.StatusNotFound, http.StatusGone:
-		return storage.Progress{}, storage.ErrSessionExpired
-	default:
-		return storage.Progress{}, apiError(resp)
 	}
+	err = apiError(resp)
+	// A session that is refused stays refused, unless the reason is known.
+	if e := (statusError{}); errors.Is(err, storage.ErrNotFound) || (errors.As(err, &e) && e.status < 500) {
+		return storage.Progress{}, storage.ErrSessionExpired
+	}
+	return storage.Progress{}, err
 }
 
 // receivedBytes reads a header like "bytes=0-524287". No header means nothing arrived.

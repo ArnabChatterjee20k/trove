@@ -31,6 +31,8 @@ type Adapter interface {
 	Cursor(ctx context.Context) (string, error)
 	// Changes returns what happened after the cursor.
 	Changes(ctx context.Context, cursor string) (Changes, error)
+	// Stat asks for one file as it is now. Files in the trash are ErrNotFound.
+	Stat(ctx context.Context, id string) (File, error)
 	// Open streams a file's content. The caller closes it. The size is what
 	// will be sent now, or -1 when unknown; reading fails if less arrives.
 	Open(ctx context.Context, id string) (content io.ReadCloser, size int64, err error)

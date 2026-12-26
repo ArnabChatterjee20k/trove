@@ -96,12 +96,36 @@ func (s *Store) FinishUpload(ctx context.Context, u Upload, file storage.File) e
 	})
 }
 
-// HasFile reports whether the same file is already in the same place. An empty
-// AccountID matches every account.
-func (s *Store) HasFile(ctx context.Context, like Upload) (bool, error) {
-	var found bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM files
-		WHERE (account_id = ?1 OR ?1 = '') AND parent_id = ?2 AND name = ?3 AND size = ?4 AND modified = ?5 AND sha256 <> '')`,
-		like.AccountID, like.FolderID, like.Name, like.Size, like.Modified.UnixMilli()).Scan(&found)
-	return found, err
+// StoredFile is a file with the account it is in.
+type StoredFile struct {
+	AccountID string
+	storage.File
+}
+
+// FindFiles returns the listed files that look the same and are in the same
+// place. An empty AccountID matches every account.
+func (s *Store) FindFiles(ctx context.Context, like Upload) ([]StoredFile, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT account_id, "+fileColumns+` FROM files
+		WHERE (account_id = ?1 OR ?1 = '') AND parent_id = ?2 AND name = ?3 AND size = ?4 AND modified = ?5
+		AND NOT is_folder AND web_url = ''`,
+		like.AccountID, like.FolderID, like.Name, like.Size, like.Modified.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var found []StoredFile
+	for rows.Next() {
+		var f StoredFile
+		if f.File, err = scanFile(rows, &f.AccountID); err != nil {
+			return nil, err
+		}
+		found = append(found, f)
+	}
+	return found, rows.Err()
+}
+
+// RemoveFile takes a file off the list.
+func (s *Store) RemoveFile(ctx context.Context, accountID, id string) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM files WHERE account_id = ? AND id = ?", accountID, id)
+	return err
 }

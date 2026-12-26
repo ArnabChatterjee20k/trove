@@ -73,6 +73,12 @@ type metadata struct {
 	WebViewLink    string    `json:"webViewLink,omitempty"`
 }
 
+type changedFile struct {
+	metadata
+	Trashed   bool `json:"trashed"`
+	OwnedByMe bool `json:"ownedByMe"`
+}
+
 type upload struct {
 	meta    metadata
 	total   int64
@@ -311,7 +317,7 @@ func (g *Google) download(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = w.Write(f.content)
 	default:
-		writeJSON(w, f.meta)
+		writeJSON(w, changedFile{f.meta, g.inTrash(f), true})
 	}
 }
 
@@ -327,11 +333,6 @@ func (g *Google) listChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	end := min(start+g.PageSize, len(g.changes))
-	type changedFile struct {
-		metadata
-		Trashed   bool `json:"trashed"`
-		OwnedByMe bool `json:"ownedByMe"`
-	}
 	changes := []map[string]any{}
 	for _, id := range g.changes[start:end] {
 		if f := g.find(id); f != nil {

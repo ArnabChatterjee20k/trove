@@ -169,3 +169,100 @@ func TestUploadIsRefused(t *testing.T) {
 	b.want(b.call("POST", "/api/uploads", `{"name":"a","accountId":"account-1","folderId":"gone"}`), progress{Status: http.StatusNotFound})
 	b.want(b.call("POST", "/api/uploads", `{"name":""}`), progress{Status: http.StatusBadRequest})
 }
+
+func (b browser) trashAll(google *fakegoogle.Google) {
+	b.t.Helper()
+	var body struct{ Files []struct{ ID string } }
+	if err := json.NewDecoder(send(b.handler, "GET", "/api/files", "", b.cookie).Body).Decode(&body); err != nil {
+		b.t.Fatal(err)
+	}
+	for _, f := range body.Files {
+		google.Trash(f.ID, true)
+	}
+}
+
+func TestDamagedCopyIsNotUnchanged(t *testing.T) {
+	b, google := openBrowser(t)
+	google.CorruptNext()
+	google.DropAfter(5)
+	b.want(b.piece(b.start("a.txt", 5).ID, 0, "hello"), progress{Status: http.StatusServiceUnavailable})
+	wantSync(t, b.handler, b.cookie, "") // now the damaged copy is in the list
+	again := b.start("a.txt", 5)
+	b.want(again, progress{})
+	b.want(b.piece(again.ID, 0, "hello"), progress{Received: 5, Done: true})
+	b.wantStored("hello")
+	wantSync(t, b.handler, b.cookie, "")
+	b.wantStored("hello")
+}
+
+func TestTrashedFileIsNotUnchanged(t *testing.T) {
+	for _, lostAnswer := range []bool{false, true} {
+		for _, sync := range []bool{false, true} {
+			t.Run(fmt.Sprintf("lost answer %v, sync %v", lostAnswer, sync), func(t *testing.T) {
+				b, google := openBrowser(t)
+				id := b.start("a.txt", 5).ID
+				if lostAnswer {
+					google.DropAfter(5)
+				}
+				b.piece(id, 0, "hello")
+				wantSync(t, b.handler, b.cookie, "")
+				b.trashAll(google)
+				if sync {
+					wantSync(t, b.handler, b.cookie, "")
+				}
+				again := b.start("a.txt", 5)
+				b.want(again, progress{})
+				b.want(b.piece(again.ID, 0, "hello"), progress{Received: 5, Done: true})
+				b.wantStored("hello")
+			})
+		}
+	}
+}
+
+func TestSamePieceAgainAfterADroppedConnection(t *testing.T) {
+	b, google := openBrowser(t)
+	content := text(3 * step)
+	id := b.start("a.bin", len(content)).ID
+	google.DropAfter(step)
+	b.want(b.piece(id, 0, content), progress{Status: http.StatusServiceUnavailable})
+	b.want(b.piece(id, 0, content), progress{Received: step}) // without asking for progress first
+	b.want(b.piece(id, step, content[step:]), progress{Received: 3 * step, Done: true})
+	b.wantStored(content)
+}
+
+func TestShorterPieceAfterALostAnswer(t *testing.T) {
+	b, google := openBrowser(t)
+	content := text(2 * step)
+	id := b.start("a.bin", len(content)).ID
+	google.DropAfter(2 * step)
+	b.piece(id, 0, content)
+	b.want(b.piece(id, 0, content[:step]), progress{Received: 2 * step, Done: true})
+	b.wantStored(content)
+}
+
+func TestUploadIntoATrashedFolder(t *testing.T) {
+	google := fakegoogle.New()
+	trip := google.AddFolder("Trip", "")
+	handler, cookie := connected(t, google)
+	b := browser{t, handler, cookie}
+	google.Trash(trip, true)
+	b.want(b.call("POST", "/api/uploads", `{"name":"a","accountId":"account-1","folderId":"`+trip+`"}`), progress{Status: http.StatusNotFound})
+}
+
+func TestBrokenSessionStartsAgain(t *testing.T) {
+	b, google := openBrowser(t)
+	id := b.start("a.txt", 5).ID
+	google.FailNext(1, http.StatusForbidden, "forbidden")
+	b.want(b.piece(id, 0, "hello"), progress{Status: http.StatusGone})
+}
+
+func TestTwoTabsShareOneUpload(t *testing.T) {
+	b, _ := openBrowser(t)
+	ids := make(chan string, 2)
+	for range 2 {
+		go func() { ids <- b.start("a.txt", 5).ID }()
+	}
+	if first, second := <-ids, <-ids; first != second {
+		t.Fatal("the same file is being uploaded twice")
+	}
+}

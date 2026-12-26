@@ -33,6 +33,9 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 		if got := listAll(t, a); len(got) != 1 || got[0].ID != file.ID {
 			t.Fatalf("list = %+v, want only %s", got, file.ID)
 		}
+		if got, err := a.Stat(t.Context(), file.ID); err != nil || got != file {
+			t.Fatalf("stat = %+v, %v, want %+v", got, err, file)
+		}
 		if got := download(t, a, file.ID); !bytes.Equal(got, content) {
 			t.Fatalf("downloaded %d different bytes", len(got))
 		}
@@ -108,6 +111,9 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 		}
 		if got := listAll(t, a); len(got) != 0 {
 			t.Fatalf("list = %+v, want nothing", got)
+		}
+		if _, err := a.Stat(t.Context(), file.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("stat: err = %v, want ErrNotFound", err)
 		}
 		if err := a.Trash(t.Context(), "does-not-exist"); !errors.Is(err, storage.ErrNotFound) {
 			t.Fatalf("err = %v, want ErrNotFound", err)
