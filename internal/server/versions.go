@@ -38,15 +38,22 @@ func olderName(name string, modified time.Time) string {
 // setAside moves the older file with the name of a new one away. It leaves
 // everything alone when it isn't clear which file was replaced.
 func (s *server) setAside(ctx context.Context, adapter storage.Adapter, u store.Upload, newID string) error {
-	named, err := s.Store.FindNamed(ctx, u)
+	like := u
+	if u.FolderID == "" { // the top folders of all accounts are shown as one
+		like.AccountID = ""
+	}
+	named, err := s.Store.FindNamed(ctx, like)
 	if err != nil {
 		return err
 	}
-	isNew := func(f store.StoredFile) bool { return f.ID == newID }
+	isNew := func(f store.StoredFile) bool { return f.AccountID == u.AccountID && f.ID == newID }
 	if len(named) != 2 || !slices.ContainsFunc(named, isNew) { // the owner can have renamed the new one
 		return nil
 	}
 	older := slices.DeleteFunc(named, isNew)[0]
+	if older.AccountID != u.AccountID {
+		return nil // files stay in their account
+	}
 	now, err := adapter.Stat(ctx, older.ID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil
@@ -61,12 +68,13 @@ func (s *server) setAside(ctx context.Context, adapter storage.Adapter, u store.
 	if err != nil {
 		return err
 	}
-	if _, err := adapter.Rename(ctx, now.ID, olderName(now.Name, now.Modified), now.Modified); err != nil {
-		return err
-	}
-	moved, err := adapter.Move(ctx, now.ID, folder.ID)
+	moved, err := adapter.MoveAs(ctx, now.ID, folder.ID, olderName(now.Name, now.Modified), now.Modified)
 	if err != nil {
-		return err
+		// Only the answer may be lost.
+		var again error
+		if moved, again = adapter.Stat(ctx, now.ID); again != nil || moved.ParentID != folder.ID {
+			return err
+		}
 	}
 	return s.Store.UpdateFile(ctx, u.AccountID, moved)
 }

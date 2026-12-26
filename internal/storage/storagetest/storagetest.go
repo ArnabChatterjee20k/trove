@@ -42,6 +42,21 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 		}
 	})
 
+	t.Run("move and rename at once", func(t *testing.T) {
+		a := connect(t)
+		file := upload(t, a, "a.txt", []byte("text"))
+		folder, err := a.CreateFolder(t.Context(), "Old", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		file.Name, file.ParentID = "b.txt", folder.ID
+		for range 2 { // again changes nothing
+			if got, err := a.MoveAs(t.Context(), file.ID, folder.ID, "b.txt", file.Modified); err != nil || got != file {
+				t.Fatalf("moved = %+v, %v, want %+v", got, err, file)
+			}
+		}
+	})
+
 	t.Run("the current version", func(t *testing.T) {
 		a := connect(t)
 		id := upload(t, a, "notes.txt", []byte("text")).ID

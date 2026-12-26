@@ -127,3 +127,36 @@ func TestChangedUploadGoesWhereTheFileIs(t *testing.T) {
 		t.Fatalf("%d files in the account that had it, want 3", n)
 	}
 }
+
+func TestOlderVersionsInOtherAccountsAreUnclear(t *testing.T) {
+	const minute = 60_000
+	b, accounts := openThree(t)
+	upload := func(account, content string, modified int) {
+		t.Helper()
+		id := b.call("POST", "/api/uploads", fmt.Sprintf(`{"accountId":%q,"name":"plan.txt","size":%d,"modified":%d}`, account, len(content), modified)).ID
+		b.want(b.piece(id, 0, content), progress{Received: int64(len(content)), Done: true})
+	}
+	upload("account-1", "one", 1*minute)
+	upload("account-2", "two", 2*minute) // the older one is in another account
+	upload("account-1", "three", 3*minute)
+	wantFolder(t, b.handler, b.cookie, "", "plan.txt plan.txt plan.txt")
+	for i, want := range []int{2, 1, 0} {
+		if got := len(accounts[i].IDs()); got != want {
+			t.Errorf("account %d has %d files, want %d", i+1, got, want)
+		}
+	}
+}
+
+func TestLostAnswerWhileSettingAside(t *testing.T) {
+	const minute = 60_000
+	b, google := openBrowser(t)
+	trip := google.AddFolder("Trip", "")
+	google.AddFolder(olderFolder, trip)
+	google.AddFileIn(trip, "a.txt", []byte("one"))
+	wantSync(t, b.handler, b.cookie, "")
+	google.DropMove()
+	b.upload(trip, "a.txt", "two", 1_900_000_000_000+minute)
+	b.wantList("?account=account-1&folder="+trip, "Trip/ Older versions a.txt")
+}
+
+const olderFolder = "Older versions"

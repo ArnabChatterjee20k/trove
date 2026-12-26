@@ -62,6 +62,7 @@ type Google struct {
 	accept        int  // how much of the next piece arrives before the connection drops; -1 is normal
 	late          bool // the next piece arrives after the next question about it
 	dropRename    bool
+	dropMove      bool
 	dropCreate    bool
 	loseFolders   bool
 	thumbnailLink string
@@ -305,6 +306,13 @@ func (g *Google) CutDownloads() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.cut = true
+}
+
+// DropMove makes the next move happen, but loses the answer.
+func (g *Google) DropMove() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.dropMove = true
 }
 
 // CutNext drops the connection halfway through the next download of a file.
@@ -583,8 +591,8 @@ func (g *Google) update(w http.ResponseWriter, r *http.Request) {
 		f.meta.Parents = []string{to}
 	}
 	g.changes = append(g.changes, f.meta.ID)
-	if g.dropRename {
-		g.dropRename = false
+	if g.dropRename || (g.dropMove && r.URL.Query().Get("addParents") != "") {
+		g.dropRename, g.dropMove = false, false
 		panic(http.ErrAbortHandler)
 	}
 	writeJSON(w, changedFile{f.meta, g.inTrash(f), true})
