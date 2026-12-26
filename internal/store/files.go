@@ -4,7 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"time"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"trove/internal/storage"
 )
@@ -127,6 +132,35 @@ func (s *Store) Folder(ctx context.Context, accountID, folderID string) ([]stora
 		files = append(files, f)
 	}
 	return files, rows.Err()
+}
+
+// Search returns the files of every account with all the words in their name,
+// in any order. SQLite only ignores case for English letters, so Go compares.
+// Accents can be written in two ways, and Macs use the other one.
+func (s *Store) Search(ctx context.Context, words []string) ([]StoredFile, error) {
+	fold := cases.Fold()
+	simple := func(text string) string { return norm.NFC.String(fold.String(strings.ToLower(norm.NFC.String(text)))) }
+	wanted := make([]string, len(words))
+	for i, word := range words {
+		wanted[i] = simple(word)
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT account_id, "+fileColumns+" FROM files")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var found []StoredFile
+	for rows.Next() {
+		var f StoredFile
+		if f.File, err = scanFile(rows, &f.AccountID); err != nil {
+			return nil, err
+		}
+		name := simple(f.Name)
+		if !slices.ContainsFunc(wanted, func(word string) bool { return !strings.Contains(name, word) }) {
+			found = append(found, f)
+		}
+	}
+	return found, rows.Err()
 }
 
 // File returns one file, or storage.ErrNotFound.

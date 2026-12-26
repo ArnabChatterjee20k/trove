@@ -1,8 +1,8 @@
-import { type ChangeEvent, useEffect, useState } from "react";
+import { type ChangeEvent, type FormEvent, useEffect, useState } from "react";
 import type { AccountsAnswer } from "./Accounts";
 import { api, errorText } from "./api";
 import { formatBytes } from "./format";
-import { Link } from "./router";
+import { goTo, Link, useQuery } from "./router";
 import { uploads, useUploads } from "./uploads";
 
 interface File {
@@ -13,27 +13,48 @@ interface File {
   size: number;
   modified: string;
   webUrl?: string;
+  /** The folders it is in, for search results that are not at the top. */
+  location?: string;
 }
 
-interface Folder {
-  path: { id: string; name: string }[];
+interface Listing {
+  /** What was asked for, so an older answer is never shown for something else. */
+  from: string;
+  problem?: string;
+  path?: { id: string; name: string }[];
   files: File[];
+  /** Whether the search found more than it shows. */
+  more?: boolean;
 }
 
 const encode = encodeURIComponent;
 const folderPath = (account: string, id: string) =>
   `/folder/${encode(account)}/${encode(id)}`;
 
+/** Reads one part of an address. A broken one stays as it is. */
+function decode(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
+
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
 export function Files({ path }: { path: string }) {
-  const [, , account = "", folder = ""] = path
-    .split("/")
-    .map(decodeURIComponent);
-  const [listing, setListing] = useState<Folder>();
+  const [, page, first = "", second = ""] = path.split("/").map(decode);
+  const words = useQuery().get("q") ?? "";
+  const search = page === "search" ? words : "";
+  const [account, folder] = page === "folder" ? [first, second] : ["", ""];
+  let from = "/files";
+  if (search) from = `/search?q=${encode(search)}`;
+  else if (folder)
+    from = `/files?account=${encode(account)}&folder=${encode(folder)}`;
+  const [answer, setAnswer] = useState<Listing>();
+  const listing = answer?.from === from ? answer : undefined;
   const [emails, setEmails] = useState<Map<string, string>>();
   const [problems, setProblems] = useState<string[]>([]);
-  const [folderProblem, setFolderProblem] = useState("");
   const [synced, setSynced] = useState(false);
   const [chosen, setChosen] = useState("");
   const uploaded = useUploads().filter(
@@ -58,22 +79,15 @@ export function Files({ path }: { path: string }) {
   // or an upload has finished.
   useEffect(() => {
     const stop = new AbortController();
-    const query = folder
-      ? `?account=${encode(account)}&folder=${encode(folder)}`
-      : "";
-    api(`/files${query}`, { signal: stop.signal })
+    api(from, { signal: stop.signal })
       .then((response) => response.json())
-      .then((found: Folder) => {
-        setListing(found);
-        setFolderProblem("");
-      })
+      .then((found: Omit<Listing, "from">) => setAnswer({ ...found, from }))
       .catch((error) => {
         if (stop.signal.aborted) return;
-        setListing({ path: [], files: [] });
-        setFolderProblem(errorText(error));
+        setAnswer({ from, files: [], problem: errorText(error) });
       });
     return () => stop.abort();
-  }, [account, folder, synced, uploaded]);
+  }, [from, synced, uploaded]);
 
   if (emails?.size === 0)
     return (
@@ -91,49 +105,76 @@ export function Files({ path }: { path: string }) {
     event.target.value = ""; // so the same file can be chosen again
   }
 
-  const empty = listing?.files.length === 0 && !folderProblem;
+  function find(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const words = new FormData(event.currentTarget).get("words");
+    const wanted = String(words).trim();
+    goTo(wanted ? `/search?q=${encode(wanted)}` : "/");
+  }
+
+  const empty = listing?.files.length === 0 && !listing.problem;
   return (
     <section>
+      <search>
+        <form className="search" onSubmit={find}>
+          <input
+            key={search}
+            type="search"
+            name="words"
+            aria-label="Search by name"
+            placeholder="Search by name"
+            defaultValue={search}
+          />
+          <button type="submit">Search</button>
+        </form>
+      </search>
       <nav aria-label="Folders" className="crumbs">
         <Link to="/">All files</Link>
-        {listing?.path.map(({ id, name }) => (
+        {search && <span>Results for “{search}”</span>}
+        {listing?.path?.map(({ id, name }) => (
           <Link key={id} to={folderPath(account, id)}>
             {name}
           </Link>
         ))}
       </nav>
-      <div className="actions">
-        <label className="button">
-          Upload files
-          <input type="file" multiple onChange={upload} />
-        </label>
-        {!folder && emails && emails.size > 1 && (
-          <select
-            aria-label="Upload to"
-            value={chosen}
-            onChange={(event) => setChosen(event.target.value)}
-          >
-            <option value="">to the account with the most space</option>
-            {[...emails].map(([id, email]) => (
-              <option key={id} value={id}>
-                to {email}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-      {[...problems, folderProblem].filter(Boolean).map((problem) => (
+      {!search && (
+        <div className="actions">
+          <label className="button">
+            Upload files
+            <input type="file" multiple onChange={upload} />
+          </label>
+          {!folder && emails && emails.size > 1 && (
+            <select
+              aria-label="Upload to"
+              value={chosen}
+              onChange={(event) => setChosen(event.target.value)}
+            >
+              <option value="">to the account with the most space</option>
+              {[...emails].map(([id, email]) => (
+                <option key={id} value={id}>
+                  to {email}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+      {[...problems, listing?.problem ?? ""].filter(Boolean).map((problem) => (
         <p role="alert" key={problem}>
           {problem}
         </p>
       ))}
       {!synced && <p role="status">Checking Google for changes…</p>}
-      {empty && synced && <p>This folder is empty.</p>}
+      {!listing && synced && <p role="status">Loading…</p>}
+      {empty && synced && (
+        <p>{search ? "Nothing has this name." : "This folder is empty."}</p>
+      )}
       <ul className="files">
         {listing?.files.map((file) => (
           <li key={`${file.accountId}/${file.id}`}>
             <Name file={file} />
             <small>
+              {file.location && <span>in {file.location}</span>}
               {emails && emails.size > 1 && (
                 <span>{emails.get(file.accountId)}</span>
               )}
@@ -147,6 +188,9 @@ export function Files({ path }: { path: string }) {
           </li>
         ))}
       </ul>
+      {listing?.more && (
+        <p>There are more results. Add a word to narrow them.</p>
+      )}
     </section>
   );
 }

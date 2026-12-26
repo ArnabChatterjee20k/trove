@@ -15,6 +15,18 @@ export function usePath(): string {
   return useSyncExternalStore(subscribe, () => location.pathname);
 }
 
+/** The part of the address after "?". */
+export function useQuery(): URLSearchParams {
+  return new URLSearchParams(
+    useSyncExternalStore(subscribe, () => location.search),
+  );
+}
+
+export function goTo(path: string) {
+  history.pushState(null, "", path);
+  window.dispatchEvent(new Event(moved));
+}
+
 /** A link inside the app. New tabs and middle clicks work as usual. */
 export function Link({ to, children }: { to: string; children: ReactNode }) {
   const current = usePath() === to;
@@ -23,8 +35,7 @@ export function Link({ to, children }: { to: string; children: ReactNode }) {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey)
       return;
     event.preventDefault();
-    history.pushState(null, "", to);
-    window.dispatchEvent(new Event(moved));
+    goTo(to);
   }
 
   return (

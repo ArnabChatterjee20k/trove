@@ -246,3 +246,14 @@ progress {
   width: 100%;
   accent-color: var(--accent);
 }
+
+.search {
+  grid-template-columns: 1fr auto;
+  max-width: none;
+  margin-top: 1rem;
+  gap: 0.5rem;
+}
+
+.search input {
+  min-width: 0;
+}
