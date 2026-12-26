@@ -3,7 +3,7 @@ import type { AccountsAnswer } from "./Accounts";
 import { api, errorText } from "./api";
 import { formatBytes } from "./format";
 import { goTo, Link, useQuery } from "./router";
-import { uploads, useUploads } from "./uploads";
+import { makeFolder, uploads, useUploads } from "./uploads";
 
 interface File {
   accountId: string;
@@ -55,6 +55,7 @@ export function Files({ path }: { path: string }) {
   const listing = answer?.from === from ? answer : undefined;
   const [emails, setEmails] = useState<Map<string, string>>();
   const [problems, setProblems] = useState<string[]>([]);
+  const [actionProblem, setActionProblem] = useState("");
   const [synced, setSynced] = useState(false);
   const [chosen, setChosen] = useState("");
   const uploaded = useUploads().filter(
@@ -97,12 +98,23 @@ export function Files({ path }: { path: string }) {
       </p>
     );
 
+  const target = { accountId: folder ? account : chosen, folderId: folder };
+
   function upload(event: ChangeEvent<HTMLInputElement>) {
-    uploads.add(event.target.files ?? [], {
-      accountId: folder ? account : chosen,
-      folderId: folder,
-    });
+    uploads.add(event.target.files ?? [], target);
     event.target.value = ""; // so the same file can be chosen again
+  }
+
+  async function newFolder() {
+    const name = prompt("Name of the new folder")?.trim();
+    if (!name) return;
+    setActionProblem("");
+    try {
+      const made = await makeFolder(target, name);
+      goTo(folderPath(made.accountId, made.folderId));
+    } catch (error) {
+      setActionProblem(errorText(error));
+    }
   }
 
   function find(event: FormEvent<HTMLFormElement>) {
@@ -143,9 +155,16 @@ export function Files({ path }: { path: string }) {
             Upload files
             <input type="file" multiple onChange={upload} />
           </label>
+          <label className="button">
+            Upload folder
+            <input type="file" webkitdirectory="" onChange={upload} />
+          </label>
+          <button type="button" onClick={newFolder}>
+            New folder
+          </button>
           {!folder && emails && emails.size > 1 && (
             <select
-              aria-label="Upload to"
+              aria-label="Account"
               value={chosen}
               onChange={(event) => setChosen(event.target.value)}
             >
@@ -159,11 +178,13 @@ export function Files({ path }: { path: string }) {
           )}
         </div>
       )}
-      {[...problems, listing?.problem ?? ""].filter(Boolean).map((problem) => (
-        <p role="alert" key={problem}>
-          {problem}
-        </p>
-      ))}
+      {[...problems, actionProblem, listing?.problem ?? ""]
+        .filter(Boolean)
+        .map((problem) => (
+          <p role="alert" key={problem}>
+            {problem}
+          </p>
+        ))}
       {!synced && <p role="status">Checking Google for changes…</p>}
       {!listing && synced && <p role="status">Loading…</p>}
       {empty && synced && (

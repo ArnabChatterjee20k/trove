@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -50,7 +51,8 @@ func startWith(t *testing.T, path, password string, fake http.Handler) (http.Han
 		Google: gdrive.NewProvider(gdrive.ProviderConfig{
 			ClientID: fakegoogle.ClientID, ClientSecret: fakegoogle.ClientSecret,
 			RedirectURL: "http://example.com/api/google/callback", FakeURL: google.URL,
-			Now: func() time.Time { return c.now },
+			Now:  func() time.Time { return c.now },
+			Wait: func(context.Context, time.Duration) error { return nil },
 		}),
 	}), c
 }

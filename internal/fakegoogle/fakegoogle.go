@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,14 +52,16 @@ type Google struct {
 	oldestCursor int
 	cut          bool
 
-	codes      map[string]signIn
-	signedOut  bool
-	accept     int  // how much of the next piece arrives before the connection drops; -1 is normal
-	late       bool // the next piece arrives after the next question about it
-	dropRename bool
-	corrupt    bool // changes the next byte that arrives
-	expired    bool // the access token
-	refreshes  int
+	codes       map[string]signIn
+	signedOut   bool
+	accept      int  // how much of the next piece arrives before the connection drops; -1 is normal
+	late        bool // the next piece arrives after the next question about it
+	dropRename  bool
+	dropCreate  bool
+	loseFolders bool
+	corrupt     bool // changes the next byte that arrives
+	expired     bool // the access token
+	refreshes   int
 }
 
 type file struct {
@@ -103,7 +106,9 @@ func New() *Google {
 	g := &Google{Limit: 15 << 30, PageSize: 1000, Email: Email, id: "account-1", accessToken: Token, refreshToken: RefreshToken, uploads: map[string]*upload{}, codes: map[string]signIn{}, accept: -1, mux: http.NewServeMux()}
 	g.mux.HandleFunc("GET /drive/v3/about", g.about)
 	g.mux.HandleFunc("GET /drive/v3/files", g.list)
+	g.mux.HandleFunc("GET /drive/v3/files/generateIds", g.generateIDs)
 	g.mux.HandleFunc("GET /drive/v3/files/{id}", g.download)
+	g.mux.HandleFunc("POST /drive/v3/files", g.create)
 	g.mux.HandleFunc("GET /drive/v3/changes/startPageToken", g.cursor)
 	g.mux.HandleFunc("GET /drive/v3/changes", g.listChanges)
 	g.mux.HandleFunc("PATCH /drive/v3/files/{id}", g.update)
@@ -126,6 +131,14 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if g.signedOut || g.expired || r.Header.Get("Authorization") != "Bearer "+g.accessToken {
 		writeError(w, http.StatusUnauthorized, "authError")
+		return
+	}
+	if g.loseFolders && r.Method == http.MethodPost && r.URL.Path == "/drive/v3/files" {
+		g.mux.ServeHTTP(httptest.NewRecorder(), r)
+		panic(http.ErrAbortHandler)
+	}
+	if g.loseFolders && strings.HasPrefix(r.URL.Path, "/drive/v3/changes") {
+		writeError(w, http.StatusServiceUnavailable, "backendError")
 		return
 	}
 	if f := g.fail; f != nil {
@@ -266,6 +279,21 @@ func (g *Google) DropRename() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.dropRename = true
+}
+
+// DropCreate makes the next folder but loses the answer.
+func (g *Google) DropCreate() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.dropCreate = true
+}
+
+// LoseFolders starts or ends an outage in which new folders are made but no
+// answer arrives, and changes can't be read.
+func (g *Google) LoseFolders(on bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.loseFolders = on
 }
 
 // IDs returns every file ever stored, oldest first.
@@ -415,6 +443,32 @@ func (g *Google) update(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, changedFile{f.meta, g.inTrash(f), true})
 }
 
+func (g *Google) generateIDs(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, map[string][]string{"ids": {g.newID("file")}})
+}
+
+// create makes a file without content, such as a folder.
+func (g *Google) create(w http.ResponseWriter, r *http.Request) {
+	var meta metadata
+	if json.NewDecoder(r.Body).Decode(&meta) != nil {
+		writeError(w, http.StatusBadRequest, "badRequest")
+		return
+	}
+	for _, f := range g.files {
+		if f.meta.ID == meta.ID {
+			writeError(w, http.StatusConflict, "fileIdInUse")
+			return
+		}
+	}
+	meta.ModifiedTime = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	f := g.store(meta, nil)
+	if g.dropCreate {
+		g.dropCreate = false
+		panic(http.ErrAbortHandler)
+	}
+	writeJSON(w, changedFile{f.meta, false, true})
+}
+
 func (g *Google) startUpload(w http.ResponseWriter, r *http.Request) {
 	var meta metadata
 	total, err := strconv.ParseInt(r.Header.Get("X-Upload-Content-Length"), 10, 64)
@@ -488,7 +542,9 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Google) store(meta metadata, content []byte) *file {
-	meta.ID = g.newID("file")
+	if meta.ID == "" {
+		meta.ID = g.newID("file")
+	}
 	if len(meta.Parents) == 0 {
 		meta.Parents = []string{RootID}
 	}

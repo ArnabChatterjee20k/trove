@@ -29,12 +29,20 @@ class Server {
       this.stored = "";
       return answer(410, { error: "Start again." });
     }
+    if (path === "/api/sync") return answer(200, { problems: [] });
+    if (path === "/api/folders") {
+      const { accountId, parentId, name, size } = JSON.parse(String(init.body));
+      this.folders.push(`${accountId}:${parentId}/${name} ${size}`);
+      return answer(200, { accountId: "roomy", id: `${parentId}/${name}` });
+    }
     if (init.method === "DELETE") {
       this.deleted++;
       return new Response(null, { status: 204 });
     }
     if (init.method === "POST") {
       this.starts++;
+      const { accountId, folderId, name } = JSON.parse(String(init.body));
+      this.targets.push(`${accountId}:${folderId}/${name}`);
       this.size = JSON.parse(String(init.body)).size;
       if (this.finished)
         return answer(200, {
@@ -62,6 +70,8 @@ class Server {
   };
 
   finished = false;
+  folders: string[] = [];
+  targets: string[] = [];
   private size = 0;
 }
 
@@ -164,4 +174,65 @@ test("says so when the file can't be read any more", async () => {
   uploads.add([file], { accountId: "", folderId: "" });
   await until("failed");
   expect(uploads.list()[0]?.problem).toContain("Choose it again");
+});
+
+function inFolder(path: string) {
+  const file = new File([""], path.split("/").at(-1) ?? "");
+  Object.defineProperty(file, "webkitRelativePath", { value: path });
+  return file;
+}
+
+test("a folder keeps its folders, each made once", async () => {
+  server.faults = ["offline", "ok", "busy"];
+  uploads.add(
+    [
+      inFolder("Trip/a.txt"),
+      inFolder("Trip/Day 1/b.txt"),
+      inFolder("Trip/Day 1/c.txt"),
+      inFolder("Trip/.DS_Store"),
+    ],
+    { accountId: "", folderId: "" },
+  );
+  await vi.waitFor(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(server.targets.toSorted()).toEqual([
+      "roomy:/Trip/Day 1/b.txt",
+      "roomy:/Trip/Day 1/c.txt",
+      "roomy:/Trip/a.txt",
+    ]);
+  });
+  expect(server.folders).toEqual([":/Trip 0", "roomy:/Trip/Day 1 0"]);
+  expect(uploads.list()[1]?.name).toBe("Trip/Day 1/b.txt");
+});
+
+test("cancelling all stops everything and keeps what is done", async () => {
+  add("");
+  await until("done");
+  server.faults = Array(50).fill("busy");
+  for (const _ of Array(5)) add("0123");
+  await vi.waitFor(() =>
+    expect(uploads.list().some(({ state }) => state === "retrying")).toBe(true),
+  );
+  uploads.cancelAll();
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(uploads.list().map(({ state }) => state)).toEqual(["done"]);
+  expect(server.starts).toBe(1);
+});
+
+test("trying all again looks for the folders again", async () => {
+  // Two files find their folder, and then there is no space for them.
+  server.faults = ["ok", "ok", "full", "full"];
+  uploads.add([inFolder("Trip/a.txt"), inFolder("Trip/b.txt")], {
+    accountId: "",
+    folderId: "",
+  });
+  await until("failed");
+  uploads.retryAll();
+  await vi.waitFor(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(new Set(server.targets)).toEqual(
+      new Set(["roomy:/Trip/a.txt", "roomy:/Trip/b.txt"]),
+    );
+  });
+  expect(server.folders).toEqual([":/Trip 0", ":/Trip 0"]);
 });

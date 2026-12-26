@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { expect, type Page, test } from "@playwright/test";
 
 // The tests share one server, so they run in order: later ones need the account.
@@ -69,7 +69,7 @@ test("upload a file of several pieces while browsing", async ({ page }) => {
   ]);
   await page.getByRole("link", { name: "Trip to Goa" }).click();
   const list = page.getByRole("region", { name: "Uploads" });
-  await expect(list.getByText("Uploaded")).toHaveCount(2);
+  await expect(list.getByText("Uploaded", { exact: true })).toHaveCount(2);
 
   await page.getByRole("link", { name: "All files" }).click();
   const [download] = await Promise.all([
@@ -94,7 +94,7 @@ test("a file is listed even if the last answer was lost", async ({ page }) => {
     mimeType: "text/plain",
     buffer: Buffer.from("not lost"),
   });
-  await expect(page.getByText("Uploaded")).toBeVisible();
+  await expect(page.getByText("Uploaded", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "lost.txt" })).toBeVisible();
 });
 
@@ -162,14 +162,38 @@ test("a second account joins the same list", async ({ page }) => {
     mimeType: "text/plain",
     buffer: Buffer.from("x"),
   };
-  await page.getByLabel("Upload to").selectOption("to owner@example.com");
+  await page.getByLabel("Account").selectOption("to owner@example.com");
   await page.getByLabel("Upload files").setInputFiles(file);
   await expect(row.getByText("owner@example.com")).toBeVisible();
-  await page.getByLabel("Upload to").selectOption({ index: 0 });
+  await page.getByLabel("Account").selectOption({ index: 0 });
   await page
     .getByLabel("Upload files")
     .setInputFiles({ ...file, name: "roomy here.txt" });
   await expect(
     row.filter({ hasText: "roomy" }).getByText("second@example.com"),
   ).toBeVisible();
+});
+
+test("make a folder and upload a folder twice", async ({ page }, info) => {
+  const from = info.outputPath("Photos");
+  await mkdir(`${from}/2025`, { recursive: true });
+  await writeFile(`${from}/cover.jpg`, "cover");
+  await writeFile(`${from}/2025/beach.jpg`, "beach");
+
+  await login(page);
+  page.on("dialog", (dialog) => dialog.accept("Family"));
+  await page.getByRole("button", { name: "New folder" }).click();
+  await expect(page.getByText("This folder is empty.")).toBeVisible();
+  await page.getByLabel("Upload folder").setInputFiles(from);
+  await expect(page.getByText("2 uploaded")).toBeVisible();
+  await page.getByRole("link", { name: "Photos", exact: true }).click();
+  await expect(page.getByRole("link", { name: "cover.jpg" })).toBeVisible();
+  await page.getByRole("link", { name: "2025" }).click();
+  await expect(page.getByRole("link", { name: "beach.jpg" })).toBeVisible();
+
+  await page.getByRole("link", { name: "Family" }).click();
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByLabel("Upload folder").setInputFiles(from);
+  await expect(page.getByText("0 uploaded, 2 already there")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Photos" })).toHaveCount(1);
 });

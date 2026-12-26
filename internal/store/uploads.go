@@ -107,23 +107,9 @@ type StoredFile struct {
 // FindFiles returns the listed files that look the same and are in the same
 // place. An empty AccountID matches every account.
 func (s *Store) FindFiles(ctx context.Context, like Upload) ([]StoredFile, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT account_id, "+fileColumns+` FROM files
-		WHERE (account_id = ?1 OR ?1 = '') AND parent_id = ?2 AND name = ?3 AND size = ?4 AND modified = ?5
+	return s.findFiles(ctx, `WHERE (account_id = ?1 OR ?1 = '') AND parent_id = ?2 AND name = ?3 AND size = ?4 AND modified = ?5
 		AND NOT is_folder AND web_url = ''`,
 		like.AccountID, like.FolderID, like.Name, like.Size, like.Modified.UnixMilli())
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var found []StoredFile
-	for rows.Next() {
-		var f StoredFile
-		if f.File, err = scanFile(rows, &f.AccountID); err != nil {
-			return nil, err
-		}
-		found = append(found, f)
-	}
-	return found, rows.Err()
 }
 
 // RemoveFile takes a file off the list.

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"trove/internal/storage"
@@ -34,6 +35,9 @@ type server struct {
 	syncs    locks         // by account ID
 	uploads  locks         // by upload ID
 	starts   locks         // by the file being uploaded
+	folders  locks         // by parent and name
+	lost     sync.Map      // accounts where a folder may have been made without an answer
+	finding  locks         // by account, while looking for lost folders
 	pieces   chan struct{} // limits how many pieces are in memory
 }
 
@@ -51,6 +55,7 @@ func New(config Config) http.Handler {
 	private.HandleFunc("GET /api/accounts/{account}/files/{file}/content", s.download)
 	private.HandleFunc("GET /api/files", s.listFiles)
 	private.HandleFunc("GET /api/search", s.search)
+	private.HandleFunc("POST /api/folders", s.makeFolder)
 	private.HandleFunc("POST /api/uploads", s.startUpload)
 	private.HandleFunc("GET /api/uploads/{id}", s.uploadProgress)
 	private.HandleFunc("PUT /api/uploads/{id}", s.uploadPiece)
