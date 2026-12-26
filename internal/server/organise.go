@@ -56,7 +56,7 @@ func (s *server) rename(ctx context.Context, accountID, id, name string) error {
 	if err != nil {
 		return err
 	}
-	return s.Store.AddFile(context.WithoutCancel(ctx), accountID, renamed)
+	return s.Store.UpdateFile(context.WithoutCancel(ctx), accountID, renamed)
 }
 
 func (s *server) move(ctx context.Context, accountID, id, parentID string) error {
@@ -86,7 +86,7 @@ func (s *server) move(ctx context.Context, accountID, id, parentID string) error
 	if err != nil {
 		return err
 	}
-	return s.Store.AddFile(context.WithoutCancel(ctx), accountID, moved)
+	return s.Store.UpdateFile(context.WithoutCancel(ctx), accountID, moved)
 }
 
 func (s *server) trashFile(w http.ResponseWriter, r *http.Request) {
@@ -113,13 +113,17 @@ func (s *server) restoreFile(w http.ResponseWriter, r *http.Request) {
 	}
 	file, err := adapter.Restore(r.Context(), id)
 	if errors.Is(err, storage.ErrNotFound) {
+		// Put it back as it was, or it would leave the list of the trash.
+		err = adapter.Trash(context.WithoutCancel(r.Context()), id)
+		if err != nil {
+			uploadError(w, "restore", err)
+			return
+		}
 		writeError(w, http.StatusConflict, "This can't be restored by itself. Restore the folder it was in first.")
 		return
 	}
-	// A restored folder is not listed here: that it is new makes the next sync
-	// list everything in it.
-	if err == nil && !file.IsFolder {
-		err = s.Store.AddFile(context.WithoutCancel(r.Context()), accountID, file)
+	if err == nil {
+		err = s.Store.UpdateFile(context.WithoutCancel(r.Context()), accountID, file)
 	}
 	if err != nil {
 		uploadError(w, "restore", err)

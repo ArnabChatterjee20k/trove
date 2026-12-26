@@ -122,12 +122,13 @@ export function Files({ path }: { path: string }) {
   }
 
   async function moveHere(file: File) {
+    setMoving(undefined); // a second click must not move it again
     setActionProblem("");
     try {
       await change(file, { parentId: folder });
-      setMoving(undefined);
       setChanges((count) => count + 1);
     } catch (error) {
+      setMoving(file);
       setActionProblem(errorText(error));
     }
   }
