@@ -1,11 +1,12 @@
 import { type ChangeEvent, type FormEvent, useEffect, useState } from "react";
 import type { AccountsAnswer } from "./Accounts";
 import { api, errorText } from "./api";
+import { change, FileMenu } from "./FileMenu";
 import { formatBytes } from "./format";
 import { goTo, Link, useQuery } from "./router";
 import { makeFolder, uploads, useUploads } from "./uploads";
 
-interface File {
+export interface File {
   accountId: string;
   id: string;
   name: string;
@@ -57,6 +58,9 @@ export function Files({ path }: { path: string }) {
   const [problems, setProblems] = useState<string[]>([]);
   const [actionProblem, setActionProblem] = useState("");
   const [synced, setSynced] = useState(false);
+  const [changes, setChanges] = useState(0);
+  const [menu, setMenu] = useState<File>();
+  const [moving, setMoving] = useState<File>();
   const [chosen, setChosen] = useState("");
   const uploaded = useUploads().filter(
     ({ state }) => state === "done" || state === "unchanged",
@@ -88,7 +92,7 @@ export function Files({ path }: { path: string }) {
         setAnswer({ from, files: [], problem: errorText(error) });
       });
     return () => stop.abort();
-  }, [from, synced, uploaded]);
+  }, [from, synced, uploaded, changes]);
 
   if (emails?.size === 0)
     return (
@@ -112,6 +116,17 @@ export function Files({ path }: { path: string }) {
     try {
       const made = await makeFolder(target, name);
       goTo(folderPath(made.accountId, made.folderId));
+    } catch (error) {
+      setActionProblem(errorText(error));
+    }
+  }
+
+  async function moveHere(file: File) {
+    setActionProblem("");
+    try {
+      await change(file, { parentId: folder });
+      setMoving(undefined);
+      setChanges((count) => count + 1);
     } catch (error) {
       setActionProblem(errorText(error));
     }
@@ -178,6 +193,34 @@ export function Files({ path }: { path: string }) {
           )}
         </div>
       )}
+      {moving && (
+        <div className="moving">
+          <span>
+            {folder && account !== moving.accountId
+              ? `“${moving.name}” can only move within ${emails?.get(moving.accountId)}.`
+              : `Open the folder “${moving.name}” should go to.`}
+          </span>
+          {!search && (!folder || account === moving.accountId) && (
+            <button type="button" onClick={() => moveHere(moving)}>
+              Move here
+            </button>
+          )}
+          <button type="button" onClick={() => setMoving(undefined)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {menu && (
+        <FileMenu
+          file={menu}
+          onMove={() => {
+            setMoving(menu);
+            setMenu(undefined);
+          }}
+          onChanged={() => setChanges((count) => count + 1)}
+          onClose={() => setMenu(undefined)}
+        />
+      )}
       {[...problems, actionProblem, listing?.problem ?? ""]
         .filter(Boolean)
         .map((problem) => (
@@ -206,6 +249,14 @@ export function Files({ path }: { path: string }) {
                 {dates.format(new Date(file.modified))}
               </time>
             </small>
+            <button
+              type="button"
+              className="more"
+              aria-label={`Change ${file.name}`}
+              onClick={() => setMenu(file)}
+            >
+              ⋯
+            </button>
           </li>
         ))}
       </ul>

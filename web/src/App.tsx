@@ -4,6 +4,7 @@ import { ApiError, api, errorText } from "./api";
 import { Files } from "./Files";
 import { Login } from "./Login";
 import { Link, usePath } from "./router";
+import { Trash } from "./Trash";
 import { UploadList } from "./UploadList";
 
 type Session =
@@ -42,6 +43,7 @@ export function App() {
         {session.state === "in" && (
           <nav>
             <Link to="/">Files</Link>
+            <Link to="/trash">Trash</Link>
             <Link to="/accounts">Accounts</Link>
             <button type="button" onClick={logout}>
               Log out
@@ -54,9 +56,14 @@ export function App() {
       {session.state === "out" && (
         <Login onLogin={() => setSession({ state: "in" })} />
       )}
-      {session.state === "in" &&
-        (path === "/accounts" ? <Accounts /> : <Files path={path} />)}
+      {session.state === "in" && <Page path={path} />}
       {session.state === "in" && <UploadList />}
     </main>
   );
+}
+
+function Page({ path }: { path: string }) {
+  if (path === "/accounts") return <Accounts />;
+  if (path === "/trash") return <Trash />;
+  return <Files path={path} />;
 }
