@@ -523,6 +523,10 @@ func (g *Google) download(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(meta.MIMEType, "image/") {
 			meta.ThumbnailLink = cmp.Or(g.thumbnailLink, "http://"+r.Host+"/thumbnails/"+meta.ID)
 		}
+		if r.URL.Query().Get("fields") == "headRevisionId" {
+			writeJSON(w, map[string]string{"headRevisionId": fmt.Sprint("rev-", len(f.old))})
+			return
+		}
 		writeJSON(w, changedFile{meta, g.inTrash(f), true})
 	}
 }

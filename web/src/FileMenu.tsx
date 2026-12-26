@@ -102,7 +102,9 @@ export function FileMenu({
 }
 
 interface Version {
-  id: string;
+  /** Set when the version is a file of its own, else "id". */
+  fileId?: string;
+  id?: string;
   modified: string;
   size: number;
   kept: boolean;
@@ -125,7 +127,7 @@ function Versions({ file }: { file: File }) {
         `${fileAddress(file).slice("/api".length)}/versions`,
       );
       const { versions }: { versions: Version[] } = await response.json();
-      setOlder(versions.slice(1));
+      setOlder(versions);
     } catch {
       setState("failed");
     }
@@ -147,10 +149,14 @@ function Versions({ file }: { file: File }) {
     <div className="versions">
       <strong>Older versions</strong>
       <ul>
-        {older.map(({ id, modified, size }) => (
-          <li key={id}>
+        {older.map(({ fileId, id = "", modified, size }) => (
+          <li key={fileId ?? id}>
             <a
-              href={`${fileAddress(file)}/versions/${encodeURIComponent(id)}`}
+              href={
+                fileId
+                  ? `${fileAddress({ accountId: file.accountId, id: fileId })}/content`
+                  : `${fileAddress(file)}/versions/${encodeURIComponent(id)}`
+              }
               download
             >
               {times.format(new Date(modified))}

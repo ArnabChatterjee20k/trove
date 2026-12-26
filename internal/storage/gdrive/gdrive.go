@@ -378,8 +378,23 @@ func (d *Drive) Versions(ctx context.Context, id string) ([]storage.Version, err
 		}
 		query.Set("pageToken", page.NextPageToken)
 	}
-	slices.Reverse(versions) // Google starts with the oldest
-	if len(versions) > 0 {
+	var file struct {
+		HeadRevisionID string `json:"headRevisionId"`
+	}
+	if err := d.getJSON(ctx, "/drive/v3/files/"+url.PathEscape(id), url.Values{"fields": {"headRevisionId"}}, &file); err != nil {
+		return nil, err
+	}
+	// Google's documentation promises no order.
+	isHead := func(v storage.Version) int {
+		if v.ID == file.HeadRevisionID {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(versions, func(a, b storage.Version) int {
+		return cmp.Or(isHead(a)-isHead(b), b.Modified.Compare(a.Modified))
+	})
+	if len(versions) > 0 && isHead(versions[0]) == 0 {
 		versions[0].Kept = true // the current content is never deleted
 	}
 	return versions, nil
