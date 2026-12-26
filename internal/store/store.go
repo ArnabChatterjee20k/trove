@@ -24,6 +24,21 @@ var migrations = []string{
 		email TEXT NOT NULL,
 		secret BLOB NOT NULL
 	) STRICT`,
+	`ALTER TABLE accounts ADD COLUMN cursor TEXT NOT NULL DEFAULT '';
+	ALTER TABLE accounts ADD COLUMN listed_at INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE files (
+		account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+		id TEXT NOT NULL,
+		parent_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		mime_type TEXT NOT NULL,
+		is_folder INTEGER NOT NULL,
+		size INTEGER NOT NULL,
+		modified INTEGER NOT NULL, -- milliseconds
+		sha256 TEXT NOT NULL,
+		PRIMARY KEY (account_id, id)
+	) STRICT, WITHOUT ROWID;
+	CREATE INDEX files_by_parent ON files (account_id, parent_id)`,
 }
 
 // Store is an open database.

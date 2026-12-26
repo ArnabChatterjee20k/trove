@@ -15,6 +15,7 @@ var (
 	ErrUnauthorized   = errors.New("storage: account must be reconnected")
 	ErrRateLimited    = errors.New("storage: too many requests")
 	ErrFull           = errors.New("storage: account is full")
+	ErrCursorExpired  = errors.New("storage: cursor expired, list everything again")
 	ErrSessionExpired = errors.New("storage: upload session expired, start again")
 	ErrBadPiece       = errors.New("storage: piece has the wrong size or position")
 )
@@ -26,6 +27,10 @@ type Adapter interface {
 	// List returns one page of files that are not in the trash. An empty
 	// pageToken starts at the beginning; an empty Page.Next marks the end.
 	List(ctx context.Context, pageToken string) (Page, error)
+	// Cursor marks this moment, for asking Changes what happened since.
+	Cursor(ctx context.Context) (string, error)
+	// Changes returns what happened after the cursor.
+	Changes(ctx context.Context, cursor string) (Changes, error)
 	// Open streams a file's content. The caller closes it.
 	Open(ctx context.Context, id string) (io.ReadCloser, error)
 	// PieceSize is the number every piece but the last must be a multiple of.
@@ -65,8 +70,9 @@ type Space struct {
 
 // File describes a stored file or folder.
 type File struct {
-	ID       string
-	Name     string
+	ID   string
+	Name string
+	// ParentID is empty for files in the account's top folder.
 	ParentID string
 	MIMEType string
 	IsFolder bool
@@ -81,6 +87,18 @@ type File struct {
 type Page struct {
 	Files []File
 	Next  string
+}
+
+// Changes is one part of what happened to an account's files.
+type Changes struct {
+	Changed []File
+	// Removed holds IDs that are deleted or in the trash. Files inside a
+	// removed folder are not always named.
+	Removed []string
+	// Cursor continues after these changes.
+	Cursor string
+	// More says that asking again right away returns more.
+	More bool
 }
 
 // NewFile describes a file about to be uploaded.
