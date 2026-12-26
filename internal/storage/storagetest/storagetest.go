@@ -42,6 +42,28 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 		}
 	})
 
+	t.Run("part of a file", func(t *testing.T) {
+		a := connect(t)
+		id := upload(t, a, "video.mp4", []byte("0123456789")).ID
+		for _, test := range []struct {
+			offset, length int64
+			want           string
+		}{{0, -1, "0123456789"}, {4, -1, "456789"}, {4, 3, "456"}, {8, 100, "89"}} {
+			r, total, err := a.OpenPart(t.Context(), id, test.offset, test.length)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(r)
+			_ = r.Close()
+			if err != nil || string(got) != test.want || total != 10 {
+				t.Fatalf("%d bytes from %d = %q of %d, %v", test.length, test.offset, got, total, err)
+			}
+		}
+		if _, _, err := a.OpenPart(t.Context(), id, 10, -1); !errors.Is(err, storage.ErrBadPart) {
+			t.Fatalf("after the end: %v", err)
+		}
+	})
+
 	t.Run("empty file", func(t *testing.T) {
 		a := connect(t)
 		file := upload(t, a, "empty.txt", nil)

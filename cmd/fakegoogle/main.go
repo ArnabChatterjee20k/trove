@@ -24,6 +24,7 @@ func main() {
 	for i := range 6 {
 		first.AddPicture(trip, fmt.Sprintf("beach %d.png", i+1), picture(uint8(i*40)))
 	}
+	first.AddTyped("", "recipe.txt", "text/plain", []byte("bread and jam\n"))
 	first.AddDoc("Budget", "https://docs.google.com/document/d/budget/edit")
 
 	mux := http.NewServeMux()

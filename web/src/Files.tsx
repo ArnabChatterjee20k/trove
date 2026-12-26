@@ -1,10 +1,11 @@
 import { type ChangeEvent, type FormEvent, useEffect, useState } from "react";
 import type { AccountsAnswer } from "./Accounts";
-import { api, errorText } from "./api";
+import { api, errorText, fileAddress } from "./api";
 import { change, FileMenu } from "./FileMenu";
 import { formatBytes } from "./format";
 import { goTo, Link, useQuery } from "./router";
 import { makeFolder, uploads, useUploads } from "./uploads";
+import { Viewer } from "./Viewer";
 
 export interface File {
   accountId: string;
@@ -15,6 +16,8 @@ export interface File {
   modified: string;
   webUrl?: string;
   hasPicture?: boolean;
+  /** How the browser can show it; a page opens in a new tab. */
+  preview?: "image" | "video" | "audio" | "page";
   /** The folders it is in, for search results that are not at the top. */
   location?: string;
 }
@@ -63,6 +66,7 @@ export function Files({ path }: { path: string }) {
   const [actionProblem, setActionProblem] = useState("");
   const [synced, setSynced] = useState(false);
   const [changes, setChanges] = useState(0);
+  const [viewed, setViewed] = useState<File>();
   const [menu, setMenu] = useState<File>();
   const [moving, setMoving] = useState<File>();
   const [chosen, setChosen] = useState("");
@@ -226,6 +230,7 @@ export function Files({ path }: { path: string }) {
           </button>
         </div>
       )}
+      {viewed && <Viewer file={viewed} onClose={() => setViewed(undefined)} />}
       {menu && (
         <FileMenu
           file={menu}
@@ -253,7 +258,7 @@ export function Files({ path }: { path: string }) {
         {listing?.files.map((file) => (
           <li key={`${file.accountId}/${file.id}`}>
             {pictures && <Picture key={file.modified} file={file} />}
-            <Name file={file} />
+            <Name file={file} onView={setViewed} />
             <small>
               {file.location && <span>in {file.location}</span>}
               {emails && emails.size > 1 && (
@@ -299,7 +304,7 @@ function Picture({ file }: { file: File }) {
   return (
     <img
       className="picture"
-      src={`/api/accounts/${encode(file.accountId)}/files/${encode(file.id)}/thumbnail?v=${encode(file.modified)}`}
+      src={`${fileAddress(file)}/thumbnail?v=${encode(file.modified)}`}
       alt=""
       loading="lazy"
       onError={() => setMissing(true)}
@@ -307,7 +312,7 @@ function Picture({ file }: { file: File }) {
   );
 }
 
-function Name({ file }: { file: File }) {
+function Name({ file, onView }: { file: File; onView: (file: File) => void }) {
   if (file.isFolder)
     return (
       <Link to={folderPath(file.accountId, file.id)}>
@@ -322,11 +327,24 @@ function Name({ file }: { file: File }) {
         {file.name}
       </a>
     );
+  if (file.preview)
+    return (
+      <a
+        href={`${fileAddress(file)}/preview`}
+        target="_blank"
+        rel="noreferrer"
+        onClick={(event) => {
+          if (file.preview === "page" || event.ctrlKey || event.metaKey) return;
+          event.preventDefault();
+          onView(file);
+        }}
+      >
+        <span aria-hidden="true">📄 </span>
+        {file.name}
+      </a>
+    );
   return (
-    <a
-      href={`/api/accounts/${encode(file.accountId)}/files/${encode(file.id)}/content`}
-      download
-    >
+    <a href={`${fileAddress(file)}/content`} download>
       <span aria-hidden="true">📄 </span>
       {file.name}
     </a>
