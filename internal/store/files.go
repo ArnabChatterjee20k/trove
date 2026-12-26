@@ -32,10 +32,7 @@ func (s *Store) ReplaceFiles(ctx context.Context, accountID string, files []stor
 		if err := putFiles(ctx, tx, accountID, files); err != nil {
 			return err
 		}
-		// A parent outside the list, such as someone else's folder, would hide
-		// the file. Show it in the top folder instead.
-		if _, err := tx.ExecContext(ctx, `UPDATE files SET parent_id = '' WHERE account_id = ?1 AND parent_id <> ''
-			AND parent_id NOT IN (SELECT id FROM files WHERE account_id = ?1 AND is_folder)`, accountID); err != nil {
+		if err := showOrphans(ctx, tx, accountID, files); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, "UPDATE accounts SET cursor = ?, listed_at = ? WHERE id = ?",
@@ -44,24 +41,33 @@ func (s *Store) ReplaceFiles(ctx context.Context, accountID string, files []stor
 	})
 }
 
-// ApplyChanges updates an account's file list. It reports whether a folder
-// appeared that was not listed before. A restored folder looks like that, and
-// its files are not named, so everything has to be listed again. The next Sync
-// does that even if this one fails.
-//
-// Files inside a removed folder stay stored but can't be reached.
-func (s *Store) ApplyChanges(ctx context.Context, accountID string, changes storage.Changes) (newFolder bool, err error) {
+// ApplyChanges updates an account's file list. It reports whether a folder may
+// have appeared or disappeared: the files inside are not always named, so
+// everything has to be listed again. The next Sync does that even if this one
+// fails. Right after a full list, any changed folder counts, because it may
+// have appeared while listing.
+func (s *Store) ApplyChanges(ctx context.Context, accountID string, changes storage.Changes, justListed bool) (listAgain bool, err error) {
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		isKnownFolder := func(id string) (known bool, err error) {
+			err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM files WHERE account_id = ? AND id = ? AND is_folder)",
+				accountID, id).Scan(&known)
+			return known, err
+		}
 		for _, f := range changes.Changed {
-			if !f.IsFolder || newFolder {
-				continue
-			}
-			if err := tx.QueryRowContext(ctx, "SELECT NOT EXISTS (SELECT 1 FROM files WHERE account_id = ? AND id = ?)",
-				accountID, f.ID).Scan(&newFolder); err != nil {
-				return err
+			if f.IsFolder {
+				known, err := isKnownFolder(f.ID)
+				if err != nil {
+					return err
+				}
+				listAgain = listAgain || justListed || !known
 			}
 		}
 		for _, id := range changes.Removed {
+			known, err := isKnownFolder(id)
+			if err != nil {
+				return err
+			}
+			listAgain = listAgain || known
 			if _, err := tx.ExecContext(ctx, "DELETE FROM files WHERE account_id = ? AND id = ?", accountID, id); err != nil {
 				return err
 			}
@@ -69,11 +75,35 @@ func (s *Store) ApplyChanges(ctx context.Context, accountID string, changes stor
 		if err := putFiles(ctx, tx, accountID, changes.Changed); err != nil {
 			return err
 		}
+		if err := showOrphans(ctx, tx, accountID, changes.Changed); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE accounts SET cursor = ?,
-			listed_at = CASE WHEN ? THEN 0 ELSE listed_at END WHERE id = ?`, changes.Cursor, newFolder, accountID)
+			listed_at = CASE WHEN ? THEN 0 ELSE listed_at END WHERE id = ?`, changes.Cursor, listAgain, accountID)
 		return err
 	})
-	return newFolder, err
+	return listAgain, err
+}
+
+// showOrphans moves files whose folder is not in the list, such as someone
+// else's shared folder, to the top folder. They would be invisible otherwise.
+func showOrphans(ctx context.Context, tx *sql.Tx, accountID string, files []storage.File) error {
+	update, err := tx.PrepareContext(ctx, `UPDATE files SET parent_id = '' WHERE account_id = ? AND id = ? AND NOT EXISTS (
+		SELECT 1 FROM files AS folder
+		WHERE folder.account_id = files.account_id AND folder.id = files.parent_id AND folder.is_folder)`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = update.Close() }()
+	for _, f := range files {
+		if f.ParentID == "" {
+			continue
+		}
+		if _, err := update.ExecContext(ctx, accountID, f.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Folder returns what is directly inside a folder, folders first. An empty

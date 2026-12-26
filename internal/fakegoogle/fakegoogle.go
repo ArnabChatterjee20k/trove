@@ -153,6 +153,11 @@ func (g *Google) add(meta metadata, content []byte) string {
 // Rename changes a file's name.
 func (g *Google) Rename(id, name string) { g.change(id, func(f *file) { f.meta.Name = name }) }
 
+// Move puts a file in another folder.
+func (g *Google) Move(id, parent string) {
+	g.change(id, func(f *file) { f.meta.Parents = []string{parent} })
+}
+
 // Trash moves a file to the trash, or takes it out. Files inside a trashed
 // folder are in the trash too, but only the folder is reported as changed.
 func (g *Google) Trash(id string, trashed bool) { g.change(id, func(f *file) { f.trashed = trashed }) }

@@ -129,3 +129,45 @@ type failingList struct{ storage.Adapter }
 func (failingList) List(context.Context, string) (storage.Page, error) {
 	return storage.Page{}, storage.ErrRateLimited
 }
+
+func TestFilesInSomeoneElsesFolderStayVisible(t *testing.T) {
+	f := setup(t)
+	old := f.google.AddFileIn("someone-elses-folder", "old.txt", nil)
+	f.sync()
+	f.google.AddFileIn("someone-elses-folder", "photo.jpg", nil)
+	f.google.Rename(old, "renamed.txt")
+	f.sync()
+	f.want("", "photo.jpg renamed.txt")
+}
+
+func TestFolderRestoredWhileListing(t *testing.T) {
+	f := setup(t)
+	f.google.PageSize = 1
+	beach := f.google.AddFile("beach.jpg", nil)
+	f.google.AddFile("1.txt", nil)
+	f.google.AddFile("2.txt", nil)
+	trip := f.google.AddFolder("Trip", "")
+	f.google.Move(beach, trip)
+	f.google.Trash(trip, true)
+
+	// Restored after the first page: Trip is still to come, beach.jpg is not.
+	during := &afterFirstPage{Adapter: f.drive, do: func() { f.google.Trash(trip, false) }}
+	if err := catalog.Sync(t.Context(), f.data, "a", during, f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.sync()
+	f.want(trip, "beach.jpg")
+}
+
+type afterFirstPage struct {
+	storage.Adapter
+	do func()
+}
+
+func (a *afterFirstPage) List(ctx context.Context, token string) (storage.Page, error) {
+	page, err := a.Adapter.List(ctx, token)
+	if token == "" {
+		a.do()
+	}
+	return page, err
+}

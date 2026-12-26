@@ -23,8 +23,8 @@ func Sync(ctx context.Context, data *store.Store, accountID string, from storage
 	if state.Cursor == "" || now.Sub(state.ListedAt) >= fullListEvery {
 		return listEverything(ctx, data, accountID, from, now)
 	}
-	newFolder, err := applyChanges(ctx, data, accountID, from, state.Cursor)
-	if newFolder || errors.Is(err, storage.ErrCursorExpired) {
+	listAgain, err := applyChanges(ctx, data, accountID, from, state.Cursor, false)
+	if listAgain || errors.Is(err, storage.ErrCursorExpired) {
 		return listEverything(ctx, data, accountID, from, now)
 	}
 	return err
@@ -50,25 +50,25 @@ func listEverything(ctx context.Context, data *store.Store, accountID string, fr
 	if err := data.ReplaceFiles(ctx, accountID, files, store.SyncState{Cursor: cursor, ListedAt: now}); err != nil {
 		return err
 	}
-	_, err = applyChanges(ctx, data, accountID, from, cursor)
+	_, err = applyChanges(ctx, data, accountID, from, cursor, true)
 	return err
 }
 
-func applyChanges(ctx context.Context, data *store.Store, accountID string, from storage.Adapter, cursor string) (newFolder bool, err error) {
+func applyChanges(ctx context.Context, data *store.Store, accountID string, from storage.Adapter, cursor string, justListed bool) (listAgain bool, err error) {
 	for {
 		changes, err := from.Changes(ctx, cursor)
 		if err != nil {
-			return newFolder, err
+			return listAgain, err
 		}
 		if changes.Cursor != cursor {
-			found, err := data.ApplyChanges(ctx, accountID, changes)
+			found, err := data.ApplyChanges(ctx, accountID, changes, justListed)
 			if err != nil {
-				return newFolder, err
+				return listAgain, err
 			}
-			newFolder = newFolder || found
+			listAgain = listAgain || found
 		}
 		if !changes.More {
-			return newFolder, nil
+			return listAgain, nil
 		}
 		cursor = changes.Cursor
 	}
