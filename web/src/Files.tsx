@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { type ChangeEvent, useEffect, useState } from "react";
 import type { AccountsAnswer } from "./Accounts";
 import { api, errorText } from "./api";
 import { formatBytes } from "./format";
 import { Link } from "./router";
+import { uploads, useUploads } from "./uploads";
 
 interface File {
   accountId: string;
@@ -34,6 +35,10 @@ export function Files({ path }: { path: string }) {
   const [problems, setProblems] = useState<string[]>([]);
   const [folderProblem, setFolderProblem] = useState("");
   const [synced, setSynced] = useState(false);
+  const [chosen, setChosen] = useState("");
+  const uploaded = useUploads().filter(
+    ({ state }) => state === "done" || state === "unchanged",
+  ).length;
 
   useEffect(() => {
     api("/accounts")
@@ -49,8 +54,8 @@ export function Files({ path }: { path: string }) {
       .finally(() => setSynced(true));
   }, []);
 
-  // Shows the saved list at once, and again when Google's changes are in.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: synced means "load again"
+  // Shows the saved list at once, and again when Google's changes are in
+  // or an upload has finished.
   useEffect(() => {
     const stop = new AbortController();
     const query = folder
@@ -68,7 +73,7 @@ export function Files({ path }: { path: string }) {
         setFolderProblem(errorText(error));
       });
     return () => stop.abort();
-  }, [account, folder, synced]);
+  }, [account, folder, synced, uploaded]);
 
   if (emails?.size === 0)
     return (
@@ -77,6 +82,14 @@ export function Files({ path }: { path: string }) {
         <Link to="/accounts">Connect one</Link>
       </p>
     );
+
+  function upload(event: ChangeEvent<HTMLInputElement>) {
+    uploads.add(event.target.files ?? [], {
+      accountId: folder ? account : chosen,
+      folderId: folder,
+    });
+    event.target.value = ""; // so the same file can be chosen again
+  }
 
   const empty = listing?.files.length === 0 && !folderProblem;
   return (
@@ -89,6 +102,26 @@ export function Files({ path }: { path: string }) {
           </Link>
         ))}
       </nav>
+      <div className="actions">
+        <label className="button">
+          Upload files
+          <input type="file" multiple onChange={upload} />
+        </label>
+        {!folder && emails && emails.size > 1 && (
+          <select
+            aria-label="Upload to"
+            value={chosen}
+            onChange={(event) => setChosen(event.target.value)}
+          >
+            <option value="">to the account with the most space</option>
+            {[...emails].map(([id, email]) => (
+              <option key={id} value={id}>
+                to {email}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
       {[...problems, folderProblem].filter(Boolean).map((problem) => (
         <p role="alert" key={problem}>
           {problem}

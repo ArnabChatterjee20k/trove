@@ -59,3 +59,41 @@ test("browse folders and download a file", async ({ page }) => {
   await page.goBack();
   await expect(page.getByRole("link", { name: "notes.txt" })).toBeVisible();
 });
+
+test("upload a file of several pieces while browsing", async ({ page }) => {
+  await login(page);
+  const content = Buffer.alloc(9 * 1024 * 1024 + 5, "a wave on the beach ");
+  await page.getByLabel("Upload files").setInputFiles([
+    { name: "beach.mp4", mimeType: "video/mp4", buffer: content },
+    { name: "empty.txt", mimeType: "text/plain", buffer: Buffer.alloc(0) },
+  ]);
+  await page.getByRole("link", { name: "Trip to Goa" }).click();
+  const list = page.getByRole("region", { name: "Uploads" });
+  await expect(list.getByText("Uploaded")).toHaveCount(2);
+
+  await page.getByRole("link", { name: "All files" }).click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name: "beach.mp4" }).click(),
+  ]);
+  expect(content.equals(await readFile(await download.path()))).toBe(true);
+});
+
+test("a file is listed even if the last answer was lost", async ({ page }) => {
+  await login(page);
+  await page.route(
+    "**/api/uploads/*",
+    async (route) => {
+      await route.fetch();
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await page.getByLabel("Upload files").setInputFiles({
+    name: "lost.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("not lost"),
+  });
+  await expect(page.getByText("Uploaded")).toBeVisible();
+  await expect(page.getByRole("link", { name: "lost.txt" })).toBeVisible();
+});

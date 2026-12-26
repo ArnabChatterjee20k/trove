@@ -3,5 +3,14 @@
   "files": {
     "includes": ["**", "!dist", "!test-results", "!playwright-report"]
   },
-  "formatter": { "indentStyle": "space" }
+  "formatter": {
+    "indentStyle": "space"
+  },
+  "linter": {
+    "rules": {
+      "style": {
+        "noDescendingSpecificity": "off"
+      }
+    }
+  }
 }

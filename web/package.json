@@ -8,8 +8,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build --logLevel warn",
-    "lint": "biome ci --error-on-warnings .",
-    "fix": "biome check --write --error-on-warnings .",
+    "lint": "biome ci --colors=off --reporter=concise --error-on-warnings .",
+    "fix": "biome check --write --colors=off --reporter=concise --error-on-warnings .",
     "types": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "playwright test"
