@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorText } from "./api";
 import { formatBytes } from "./format";
 
-interface Account {
+export interface Account {
   id: string;
   email: string;
   used: number;
@@ -11,7 +11,7 @@ interface Account {
   problem?: "reconnect" | "unavailable";
 }
 
-interface Answer {
+export interface AccountsAnswer {
   accounts: Account[];
   canConnect: boolean;
 }
@@ -31,7 +31,7 @@ function takeSignInProblem(): string {
 }
 
 export function Accounts() {
-  const [answer, setAnswer] = useState<Answer>();
+  const [answer, setAnswer] = useState<AccountsAnswer>();
   const [problem, setProblem] = useState("");
 
   const load = useCallback(async () => {

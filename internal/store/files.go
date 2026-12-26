@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"trove/internal/storage"
@@ -106,39 +107,56 @@ func showOrphans(ctx context.Context, tx *sql.Tx, accountID string, files []stor
 	return nil
 }
 
-// Folder returns what is directly inside a folder, folders first. An empty
-// folderID means the top folder.
+const fileColumns = "id, parent_id, name, mime_type, is_folder, size, modified, sha256, web_url"
+
+// Folder returns what is directly inside a folder. An empty folderID means the
+// top folder.
 func (s *Store) Folder(ctx context.Context, accountID, folderID string) ([]storage.File, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, parent_id, name, mime_type, is_folder, size, modified, sha256
-		FROM files WHERE account_id = ? AND parent_id = ?
-		ORDER BY is_folder DESC, name COLLATE NOCASE, id`, accountID, folderID)
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT "+fileColumns+" FROM files WHERE account_id = ? AND parent_id = ?", accountID, folderID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var files []storage.File
 	for rows.Next() {
-		var f storage.File
-		var modified int64
-		if err := rows.Scan(&f.ID, &f.ParentID, &f.Name, &f.MIMEType, &f.IsFolder, &f.Size, &modified, &f.SHA256); err != nil {
+		f, err := scanFile(rows)
+		if err != nil {
 			return nil, err
 		}
-		f.Modified = time.UnixMilli(modified).UTC()
 		files = append(files, f)
 	}
 	return files, rows.Err()
 }
 
+// File returns one file, or storage.ErrNotFound.
+func (s *Store) File(ctx context.Context, accountID, id string) (storage.File, error) {
+	f, err := scanFile(s.db.QueryRowContext(ctx,
+		"SELECT "+fileColumns+" FROM files WHERE account_id = ? AND id = ?", accountID, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		err = storage.ErrNotFound
+	}
+	return f, err
+}
+
+func scanFile(row interface{ Scan(...any) error }) (storage.File, error) {
+	var f storage.File
+	var modified int64
+	err := row.Scan(&f.ID, &f.ParentID, &f.Name, &f.MIMEType, &f.IsFolder, &f.Size, &modified, &f.SHA256, &f.WebURL)
+	f.Modified = time.UnixMilli(modified).UTC()
+	return f, err
+}
+
 func putFiles(ctx context.Context, tx *sql.Tx, accountID string, files []storage.File) error {
 	insert, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO files
-		(account_id, id, parent_id, name, mime_type, is_folder, size, modified, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(account_id, id, parent_id, name, mime_type, is_folder, size, modified, sha256, web_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = insert.Close() }()
 	for _, f := range files {
 		if _, err := insert.ExecContext(ctx, accountID, f.ID, f.ParentID, f.Name, f.MIMEType, f.IsFolder,
-			f.Size, f.Modified.UnixMilli(), f.SHA256); err != nil {
+			f.Size, f.Modified.UnixMilli(), f.SHA256, f.WebURL); err != nil {
 			return err
 		}
 	}

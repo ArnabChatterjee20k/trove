@@ -1,12 +1,42 @@
 :root {
   color-scheme: light dark;
+  --text: light-dark(#1f2328, #e6e8eb);
+  --quiet: light-dark(#5b636d, #9aa3ad);
+  --line: light-dark(#e3e6ea, #2e343b);
+  --hover: light-dark(#f4f6f8, #1d2126);
+  --accent: light-dark(#0b6e63, #5cc9ba);
+  background: light-dark(#fff, #14171a);
+  color: var(--text);
   font-family: system-ui, sans-serif;
+  line-height: 1.5;
 }
 
 main {
-  max-width: 40rem;
-  margin: 4rem auto;
-  padding: 0 1rem;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 2rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+h1 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+h2 {
+  font-size: 1.1rem;
+}
+
+a {
+  color: var(--accent);
 }
 
 form,
@@ -17,6 +47,7 @@ label {
 
 form {
   max-width: 20rem;
+  margin-top: 2rem;
   gap: 1rem;
 }
 
@@ -24,14 +55,80 @@ form {
 input,
 button {
   font: inherit;
-  padding: 0.6rem;
+  padding: 0.5rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: transparent;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+nav button {
+  margin-left: auto;
+}
+
+button:hover {
+  background: var(--hover);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+[role="alert"] {
+  padding: 0.6rem 0.9rem;
+  border-left: 3px solid light-dark(#b3261e, #f2857d);
+  background: var(--hover);
+}
+
+[role="status"] {
+  color: var(--quiet);
+}
+
+nav {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1.25rem;
+}
+
+nav a {
+  padding-block: 0.4rem;
+  color: var(--quiet);
+  text-decoration: none;
+}
+
+nav [aria-current="page"] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.crumbs {
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+}
+
+.crumbs a + a::before {
+  content: "/";
+  margin-right: 0.5rem;
+  color: var(--quiet);
+  font-weight: 400;
+}
+
+.accounts,
+.files {
+  padding: 0;
+  list-style: none;
 }
 
 .accounts {
   display: grid;
   gap: 1.5rem;
-  padding: 0;
-  list-style: none;
 }
 
 .accounts li {
@@ -42,4 +139,36 @@ button {
 
 meter {
   width: 100%;
+}
+
+.files li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 1rem;
+  padding: 0.65rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.files li:hover {
+  background: var(--hover);
+}
+
+.files a {
+  color: inherit;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+
+.files a:hover {
+  text-decoration: underline;
+}
+
+.files small {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  color: var(--quiet);
+  font-variant-numeric: tabular-nums;
 }

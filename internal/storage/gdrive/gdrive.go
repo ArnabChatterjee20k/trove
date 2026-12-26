@@ -27,7 +27,7 @@ const (
 	pieceSize  = 256 << 10
 	maxRetries = 4
 	folderMIME = "application/vnd.google-apps.folder"
-	fileFields = "id,name,parents,mimeType,size,modifiedTime,sha256Checksum"
+	fileFields = "id,name,parents,mimeType,size,modifiedTime,sha256Checksum,webViewLink"
 )
 
 // TokenSource returns an access token, refreshing it when needed. A token that
@@ -169,12 +169,12 @@ func (d *Drive) root(ctx context.Context) (string, error) {
 }
 
 // Open implements storage.Adapter.
-func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, error) {
+func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, int64, error) {
 	resp, err := d.get(ctx, "/drive/v3/files/"+url.PathEscape(id)+"?alt=media")
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return resp.Body, nil
+	return resp.Body, resp.ContentLength, nil
 }
 
 // StartUpload implements storage.Adapter. The session is a secret URL: anyone
@@ -280,6 +280,7 @@ type fileJSON struct {
 	Size           int64     `json:"size,string"`
 	ModifiedTime   time.Time `json:"modifiedTime"`
 	SHA256Checksum string    `json:"sha256Checksum"`
+	WebViewLink    string    `json:"webViewLink"`
 }
 
 func (f fileJSON) toFile(root string) storage.File {
@@ -289,6 +290,9 @@ func (f fileJSON) toFile(root string) storage.File {
 	}
 	if len(f.Parents) > 0 && f.Parents[0] != root {
 		file.ParentID = f.Parents[0]
+	}
+	if strings.HasPrefix(f.MIMEType, "application/vnd.google-apps.") && !file.IsFolder {
+		file.WebURL = f.WebViewLink
 	}
 	return file
 }
@@ -364,6 +368,7 @@ func (d *Drive) send(ctx context.Context, token, method, target string, body []b
 	if header != nil {
 		req.Header = header.Clone()
 	}
+	req.Header.Set("Accept-Encoding", "identity") // compressed answers have no size
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := d.client.Do(req)
 	if err != nil {

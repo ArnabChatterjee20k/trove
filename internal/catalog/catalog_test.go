@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +60,7 @@ func (f *fixture) want(folder, names string) {
 	for _, file := range files {
 		got = append(got, file.Name)
 	}
+	slices.Sort(got)
 	if strings.Join(got, " ") != names {
 		f.t.Fatalf("folder %q has %q, want %q", folder, got, names)
 	}
@@ -74,7 +76,7 @@ func TestSync(t *testing.T) {
 	f.google.AddFileIn("someone-elses-folder", "mine.txt", []byte("x"))
 
 	f.sync()
-	f.want("", "Trip About.txt mine.txt notes.txt")
+	f.want("", "About.txt Trip mine.txt notes.txt")
 	f.want(trip, "beach.jpg")
 	if n := f.sync(); n != 1 {
 		t.Fatalf("a sync without changes read %d times, want 1", n)
@@ -84,11 +86,11 @@ func TestSync(t *testing.T) {
 	f.google.AddFileIn(trip, "hotel.jpg", []byte("x"))
 	f.google.Trash(trip, true)
 	f.sync()
-	f.want("", "About.txt mine.txt Zebra.txt")
+	f.want("", "About.txt Zebra.txt mine.txt")
 
 	f.google.Trash(trip, false)
 	f.sync()
-	f.want("", "Trip About.txt mine.txt Zebra.txt")
+	f.want("", "About.txt Trip Zebra.txt mine.txt")
 	f.want(trip, "beach.jpg hotel.jpg")
 }
 

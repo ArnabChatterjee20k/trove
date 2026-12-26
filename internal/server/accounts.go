@@ -157,7 +157,7 @@ func (s *server) startSignIn(w http.ResponseWriter, r *http.Request) {
 // finishSignIn is where Google sends the browser back to.
 func (s *server) finishSignIn(w http.ResponseWriter, r *http.Request) {
 	result := func(name string) {
-		http.Redirect(w, r, "/?"+url.Values{"google": {name}}.Encode(), http.StatusSeeOther)
+		http.Redirect(w, r, "/accounts?"+url.Values{"google": {name}}.Encode(), http.StatusSeeOther)
 	}
 	q := r.URL.Query()
 	verifier, ok := s.signIns.take(q.Get("state"), s.sessionOf(r), s.Now())
