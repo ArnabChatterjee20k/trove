@@ -50,6 +50,7 @@ type server struct {
 	lost     sync.Map // accounts where a folder may have been made without an answer
 	finding  locks    // by account, while looking for lost folders
 	copies   copier
+	choices  locks         // by folder, while a second copy is set up
 	pieces   chan struct{} // limits how many pieces are in memory
 }
 

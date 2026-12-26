@@ -55,6 +55,8 @@ type Google struct {
 	oldestCursor     int
 	cut              bool
 	cutNext          string
+	stallNext        string
+	onFolder         func()
 	refused, refusal string
 
 	codes         map[string]signIn
@@ -156,6 +158,12 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.signedOut || g.expired || r.Header.Get("Authorization") != "Bearer "+g.accessToken {
 		writeError(w, http.StatusUnauthorized, "authError")
 		return
+	}
+	if f := g.onFolder; f != nil && r.Method == http.MethodPost && r.URL.Path == "/drive/v3/files" {
+		g.onFolder = nil
+		g.mu.Unlock()
+		f()
+		g.mu.Lock()
 	}
 	if g.loseFolders && r.Method == http.MethodPost && r.URL.Path == "/drive/v3/files" {
 		g.mux.ServeHTTP(httptest.NewRecorder(), r)
@@ -322,6 +330,20 @@ func (g *Google) CutNext(id string) {
 	g.cutNext = id
 }
 
+// StallNext makes the next download of a file stop halfway without ending.
+func (g *Google) StallNext(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.stallNext = id
+}
+
+// OnFolder calls f once, before the next folder is made.
+func (g *Google) OnFolder(f func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.onFolder = f
+}
+
 // FailOpen refuses downloads of the files with this name.
 func (g *Google) FailOpen(name, reason string) {
 	g.mu.Lock()
@@ -432,6 +454,18 @@ func (g *Google) LoseFolders(on bool) {
 	g.loseFolders = on
 }
 
+// Name returns the name of a file.
+func (g *Google) Name(id string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, f := range g.files {
+		if f.meta.ID == id {
+			return f.meta.Name
+		}
+	}
+	return ""
+}
+
 // IDs returns every file ever stored, oldest first.
 func (g *Google) IDs() []string {
 	g.mu.Lock()
@@ -519,6 +553,15 @@ func (g *Google) download(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, g.refusal)
 	case r.URL.Query().Get("alt") == "media":
 		w.Header().Set("Content-Length", strconv.Itoa(len(f.content)))
+		if g.stallNext == id {
+			g.stallNext = ""
+			_, _ = w.Write(f.content[:len(f.content)/2])
+			_ = http.NewResponseController(w).Flush()
+			g.mu.Unlock() // others go on meanwhile
+			<-r.Context().Done()
+			g.mu.Lock()
+			return
+		}
 		if g.cut || g.cutNext == id {
 			g.cutNext = ""
 			_, _ = w.Write(f.content[:len(f.content)/2])

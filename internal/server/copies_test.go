@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -176,11 +177,12 @@ func TestSecondCopy(t *testing.T) {
 
 func TestSecondCopyOverABadConnection(t *testing.T) {
 	for name, fault := range map[string]func(from, to *fakegoogle.Google, video string){
-		"piece cut":    func(_, to *fakegoogle.Google, _ string) { to.DropAfter(step) },
-		"piece late":   func(_, to *fakegoogle.Google, _ string) { to.DelayNext() },
-		"rename lost":  func(_, to *fakegoogle.Google, _ string) { to.DropRename() },
-		"reading cut":  func(from, _ *fakegoogle.Google, video string) { from.CutNext(video) },
-		"reading busy": func(from, _ *fakegoogle.Google, _ string) { from.FailNext(3, http.StatusServiceUnavailable, "") },
+		"piece cut":      func(_, to *fakegoogle.Google, _ string) { to.DropAfter(step) },
+		"piece late":     func(_, to *fakegoogle.Google, _ string) { to.DelayNext() },
+		"rename lost":    func(_, to *fakegoogle.Google, _ string) { to.DropRename() },
+		"reading cut":    func(from, _ *fakegoogle.Google, video string) { from.CutNext(video) },
+		"reading stalls": func(from, _ *fakegoogle.Google, video string) { from.StallNext(video) },
+		"reading busy":   func(from, _ *fakegoogle.Google, _ string) { from.FailNext(3, http.StatusServiceUnavailable, "") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, from, to, trip, _ := openCopy(t)
@@ -265,4 +267,100 @@ func TestSameTimeButOtherContentIsNotCalledCopied(t *testing.T) {
 	if got := b.copies()[0]; got.Problem == "" || got.Left != 1 || !got.CompleteAt.Equal(*before) {
 		t.Errorf("copies = %+v", got)
 	}
+}
+
+func TestStoppingOrMovingACopyDuringARun(t *testing.T) {
+	for name, change := range map[string]struct{ method, body, now string }{
+		"stop":    {"DELETE", "", ""},
+		"account": {"PUT", `{"toAccountId":"account-3"}`, "account-3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, from, to, trip, _ := openCopy(t)
+			from.AddFileIn(trip, "a.txt", []byte("text"))
+			b.keepCopy(trip)
+			b.wantCopied(1, 0)
+			for _, id := range to.IDs() {
+				if to.Name(id) == "Trip" {
+					to.Trash(id, true)
+				}
+			}
+			to.OnFolder(func() { b.do(change.method, trip+"/copy", change.body, http.StatusNoContent) })
+			b.copyNow()
+			now := ""
+			for _, c := range b.copies() {
+				now += c.ToAccountID + c.Problem
+			}
+			if now != change.now {
+				t.Errorf("copies = %q, want %q", now, change.now)
+			}
+			b.wantTree("account-2", nil)
+			if change.now != "" {
+				b.wantTree(change.now, map[string]string{"Copies from a@example.com/Trip/a.txt": "text"})
+			}
+		})
+	}
+}
+
+func TestCompleteMeansWhenTheFilesWereListed(t *testing.T) {
+	google, all := fakegoogle.NewTogether("a@example.com", "b@example.com")
+	handler, clock := startAt(t, filepath.Join(t.TempDir(), "trove.db"), google)
+	b := browser{t, handler, login(t, handler)}
+	for range all {
+		finish(t, handler, signIn(t, handler, b.cookie), b.cookie, "connected")
+	}
+	trip := all[0].AddFolder("Trip", "")
+	b.keepCopy(trip)
+	b.wantCopied(0, 0)
+	all[0].AddFolder("Day 1", trip)
+	started := clock.now
+	all[1].OnFolder(func() { clock.later.Store(int64(time.Hour)) })
+	b.copyNow()
+	b.wantCopied(0, 0)
+	if at := b.copies()[0].CompleteAt; at.After(started) {
+		t.Errorf("complete at %v, but the files were listed at %v", at, started)
+	}
+}
+
+func TestChangedUploadsAreCopied(t *testing.T) {
+	b, _, _, trip, _ := openCopy(t)
+	wantSync(t, b.handler, b.cookie, "")
+	b.upload(trip, "Budget.txt", "one", 60_000)
+	b.keepCopy(trip)
+	b.wantCopied(1, 0)
+	b.upload(trip, "Budget.txt", "two", 120_000)
+	b.copyNow()
+	if got := b.copies()[0]; got.Problem != "" || got.Left != 0 {
+		t.Errorf("copies = %+v", got)
+	}
+	const in = "Copies from a@example.com/Trip/"
+	b.wantTree("account-2", map[string]string{in + "Budget.txt": "two", in + "Older versions/Budget (1970-01-01 00.01).txt": "one"})
+}
+
+func TestContentOfAnEarlierUploadIsNotCalledCopied(t *testing.T) {
+	b, from, to, trip, _ := openCopy(t)
+	b.keepCopy(trip)
+	b.wantCopied(0, 0)
+	folder := ""
+	for _, id := range to.IDs() {
+		if to.Name(id) == "Trip" {
+			folder = id
+		}
+	}
+	from.AddFileIn(trip, "a.txt", []byte("two"))
+	id := b.call("POST", "/api/uploads", fmt.Sprintf(`{"accountId":"account-2","folderId":%q,"name":"a.txt","size":3,"modified":1577836800000}`, folder)).ID
+	to.DropAfter(3)
+	b.piece(id, 0, "one") // arrived, but nobody knows yet
+	b.copyNow()
+	if got := b.copies()[0]; got.Problem == "" || got.Copied != 0 {
+		t.Errorf("copies = %+v", got)
+	}
+}
+
+func TestSameCopyTwice(t *testing.T) {
+	b, from, _, trip, _ := openCopy(t)
+	from.AddFileIn(trip, "a.txt", []byte("text"))
+	b.keepCopy(trip)
+	b.keepCopy(trip)
+	b.copies()
+	b.wantTree("account-2", map[string]string{"Copies from a@example.com/Trip/a.txt": "text"})
 }

@@ -21,10 +21,22 @@ func (s *Store) SaveCopy(ctx context.Context, c Copy) error {
 	return err
 }
 
+// MoveCopy notes the new folder of a copy, unless the owner stopped or changed
+// it meanwhile.
+func (s *Store) MoveCopy(ctx context.Context, c Copy, toFolderID string) (bool, error) {
+	result, err := s.db.ExecContext(ctx, "UPDATE copies SET to_folder_id = ?, complete_at = 0 WHERE account_id = ? AND folder_id = ? AND to_account_id = ? AND to_folder_id = ?",
+		toFolderID, c.AccountID, c.FolderID, c.ToAccountID, c.ToFolderID)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
 // CompleteCopy notes that everything is copied, unless the copy was changed.
 func (s *Store) CompleteCopy(ctx context.Context, c Copy, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE copies SET complete_at = ? WHERE account_id = ? AND folder_id = ? AND to_folder_id = ?",
-		at.Unix(), c.AccountID, c.FolderID, c.ToFolderID)
+	_, err := s.db.ExecContext(ctx, "UPDATE copies SET complete_at = ? WHERE account_id = ? AND folder_id = ? AND to_account_id = ? AND to_folder_id = ?",
+		at.Unix(), c.AccountID, c.FolderID, c.ToAccountID, c.ToFolderID)
 	return err
 }
 

@@ -1,6 +1,7 @@
 package gdrive
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -28,6 +29,8 @@ type ProviderConfig struct {
 	// FakeURL replaces every Google address in tests.
 	FakeURL string
 	Now     func() time.Time
+	// Silence is how long an answer may stop arriving. 0 means a minute.
+	Silence time.Duration
 	// Wait replaces the pauses between attempts in tests.
 	Wait func(ctx context.Context, d time.Duration) error
 }
@@ -45,13 +48,13 @@ var _ storage.Provider = (*Provider)(nil)
 func NewProvider(config ProviderConfig) *Provider {
 	p := &Provider{
 		ProviderConfig: config,
-		client: &http.Client{Transport: &http.Transport{
+		client: &http.Client{Transport: patient{&http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
 			ForceAttemptHTTP2:     true,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: time.Minute, // no total limit: downloads can be long
 			IdleConnTimeout:       90 * time.Second,
-		}},
+		}, cmp.Or(config.Silence, time.Minute)}},
 		apiURL:   DefaultBaseURL,
 		authURL:  "https://accounts.google.com/o/oauth2/v2/auth",
 		tokenURL: "https://oauth2.googleapis.com/token",

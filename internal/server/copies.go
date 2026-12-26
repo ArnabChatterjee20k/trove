@@ -21,7 +21,7 @@ import (
 	"trove/internal/store"
 )
 
-var errSameTime = errors.New("the copy has the same size and time, but other content")
+var errOther = errors.New("the copy has the same name, size and time, but other content")
 
 // copier keeps second copies of important folders. Nothing in a copy is ever
 // deleted, whatever happens to the original.
@@ -102,6 +102,19 @@ func (s *server) keepCopy(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil ||
 		body.ToAccountID == "" || body.ToAccountID == accountID {
 		writeError(w, http.StatusBadRequest, "Choose another account for the copy.")
+		return
+	}
+	defer s.choices.lock(accountID + "/" + folderID)()
+	copies, err := s.Store.Copies(r.Context())
+	if err != nil {
+		internalError(w, "keep copy", err)
+		return
+	}
+	if slices.ContainsFunc(copies, func(c store.Copy) bool {
+		return c.AccountID == accountID && c.FolderID == folderID && c.ToAccountID == body.ToAccountID
+	}) {
+		s.runCopies()
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	folder, err := s.Store.File(r.Context(), accountID, folderID)
@@ -216,6 +229,7 @@ func (s *server) copyRegularly() {
 func (s *server) runCopy(ctx context.Context, c store.Copy) {
 	key := copyKey(c)
 	s.copies.set(key, func(state *copyState) { *state = copyState{Running: true} })
+	started := s.Now() // what is added from now on may be missing
 	problem, err := s.copyFolder(ctx, &c)
 	if err != nil {
 		log.Printf("copy folder: %v", err)
@@ -228,7 +242,7 @@ func (s *server) runCopy(ctx context.Context, c store.Copy) {
 		}
 	}
 	if problem == "" {
-		if err := s.Store.CompleteCopy(ctx, c, s.Now()); err != nil {
+		if err := s.Store.CompleteCopy(ctx, c, started); err != nil {
 			log.Printf("copy folder: %v", err)
 		}
 	}
@@ -256,15 +270,14 @@ func (s *server) copyFolder(ctx context.Context, c *store.Copy) (problem string,
 		return "", err
 	}
 	if _, err := s.Store.File(ctx, c.ToAccountID, c.ToFolderID); errors.Is(err, storage.ErrNotFound) {
-		if kept, err := s.isKept(ctx, *c); err != nil || !kept {
-			return "", err
-		}
-		if c.ToFolderID, err = s.newCopyFolder(ctx, *c, folder.Name); err == nil {
-			err = s.Store.SaveCopy(ctx, *c)
-		}
+		made, err := s.newCopyFolder(ctx, *c, folder.Name)
 		if err != nil {
 			return "", err
 		}
+		if kept, err := s.Store.MoveCopy(ctx, *c, made); err != nil || !kept {
+			return "", err
+		}
+		c.ToFolderID = made
 	} else if err != nil {
 		return "", err
 	}
@@ -347,7 +360,7 @@ func (s *server) copyFolder(ctx context.Context, c *store.Copy) (problem string,
 func (s *server) isKept(ctx context.Context, c store.Copy) (bool, error) {
 	copies, err := s.Store.Copies(ctx)
 	return slices.ContainsFunc(copies, func(other store.Copy) bool {
-		return copyKey(other) == copyKey(c) && other.ToFolderID == c.ToFolderID
+		return copyKey(other) == copyKey(c) && other.ToAccountID == c.ToAccountID && other.ToFolderID == c.ToFolderID
 	}), err
 }
 
@@ -408,9 +421,6 @@ func (s *server) tryCopy(ctx context.Context, from storage.Adapter, f storage.Fi
 	if err != nil {
 		return err
 	}
-	if progress.Unchanged { // same name, size and time, but another checksum
-		return errSameTime
-	}
 	sum := sha256.New()
 	for offset := int64(0); !progress.Done; {
 		piece, err := s.readPiece(ctx, from, f, offset)
@@ -427,7 +437,13 @@ func (s *server) tryCopy(ctx context.Context, from storage.Adapter, f storage.Fi
 		}
 		offset += int64(len(piece))
 	}
-	return nil
+	// It can be done without this run: set aside from another file, or finished
+	// from an earlier upload. Then the content can be a different one.
+	named, err := s.Store.FindNamed(ctx, u)
+	if err == nil && !slices.ContainsFunc(named, func(n store.StoredFile) bool { return isCopy(n.File, f) }) {
+		err = errOther
+	}
+	return err
 }
 
 func (s *server) readPiece(ctx context.Context, from storage.Adapter, f storage.File, offset int64) ([]byte, error) {
@@ -461,7 +477,9 @@ func (s *server) sendPiece(ctx context.Context, id string, offset int64, piece [
 	end := offset + int64(len(piece))
 	at := offset
 	for try := 0; ; try++ {
-		progress, err := s.passOn(ctx, id, at, piece[at-offset:])
+		limit, cancel := context.WithTimeout(ctx, pieceTime)
+		progress, err := s.passOn(limit, id, at, piece[at-offset:])
+		cancel()
 		if err == nil && (progress.Done || progress.Received == end && len(piece) > 0) {
 			return progress, nil
 		}

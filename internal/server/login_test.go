@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -19,7 +20,10 @@ import (
 
 const password = "correct-password"
 
-type clock struct{ now time.Time }
+type clock struct {
+	now   time.Time
+	later atomic.Int64 // added to now, also while something runs
+}
 
 func start(t *testing.T) (http.Handler, *clock) {
 	t.Helper()
@@ -38,7 +42,7 @@ func startWith(t *testing.T, path, password string, fake http.Handler) (http.Han
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = data.Close() })
-	c := &clock{time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+	c := &clock{now: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
 	google := httptest.NewServer(fake)
 	t.Cleanup(google.Close)
 	return server.New(server.Config{
@@ -46,7 +50,7 @@ func startWith(t *testing.T, path, password string, fake http.Handler) (http.Han
 			"index.html":    {Data: []byte("the app")},
 			"assets/app.js": {Data: []byte("code")},
 		},
-		Store: data, Password: password, Now: func() time.Time { return c.now },
+		Store: data, Password: password, Now: func() time.Time { return c.now.Add(time.Duration(c.later.Load())) },
 		PublicURL:     &url.URL{Scheme: "http", Host: "example.com"},
 		ThumbnailTime: time.Second,
 		Background:    t.Context(),
@@ -54,7 +58,7 @@ func startWith(t *testing.T, path, password string, fake http.Handler) (http.Han
 		Google: gdrive.NewProvider(gdrive.ProviderConfig{
 			ClientID: fakegoogle.ClientID, ClientSecret: fakegoogle.ClientSecret,
 			RedirectURL: "http://example.com/api/google/callback", FakeURL: google.URL,
-			Now:  func() time.Time { return c.now },
+			Now: func() time.Time { return c.now.Add(time.Duration(c.later.Load())) }, Silence: 2 * time.Second,
 			Wait: func(context.Context, time.Duration) error { return nil },
 		}),
 	}), c
