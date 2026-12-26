@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorText } from "./api";
+import { Copies } from "./Copies";
 import { formatBytes } from "./format";
 
 export interface Account {
@@ -101,6 +102,7 @@ export function Accounts() {
           Connect a Google account
         </button>
       )}
+      {answer && <Copies accounts={answer.accounts} />}
     </section>
   );
 }

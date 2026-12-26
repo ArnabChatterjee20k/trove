@@ -311,3 +311,29 @@ test("rename, move, trash and restore a file", async ({ page }) => {
   await row("Trip to Goa").click();
   await expect(row("shopping.txt")).toBeVisible();
 });
+
+test("keep a second copy of a folder", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Change Family" }).click();
+  await page.getByRole("button", { name: "Keep a second copy" }).click();
+  await page
+    .getByRole("button", { name: /^Copy to (owner|second)@example\.com$/ })
+    .click();
+  await page
+    .getByRole("dialog")
+    .getByRole("link", { name: "Accounts" })
+    .click();
+  await expect(page.getByText(/^Complete on /)).toBeVisible();
+  await expect(page.getByText(/Family/)).toBeVisible();
+
+  await page.getByRole("link", { name: "Files", exact: true }).click();
+  await page.getByRole("link", { name: /^Copies from / }).click();
+  await page.getByRole("link", { name: "Family" }).click();
+  await page.getByRole("link", { name: "Photos" }).click();
+  await expect(page.getByRole("link", { name: "cover.jpg" })).toBeVisible();
+
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.getByRole("link", { name: "Accounts" }).click();
+  await page.getByRole("button", { name: "Stop copying" }).click();
+  await expect(page.getByText("Second copies")).toBeHidden();
+});

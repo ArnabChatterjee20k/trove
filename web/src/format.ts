@@ -11,3 +11,8 @@ export function formatBytes(bytes: number): string {
   const digits = value < 10 && unit > 0 ? 1 : 0;
   return `${Number(value.toFixed(digits))} ${units[unit]}`;
 }
+
+export const times = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});

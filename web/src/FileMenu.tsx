@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, fileAddress } from "./api";
+import { KeepCopy } from "./Copies";
 import type { File } from "./Files";
-import { formatBytes } from "./format";
+import { formatBytes, times } from "./format";
 
 /** Changes a file on the server. "file" only needs to say which one. */
 export function change(
@@ -87,6 +88,7 @@ export function FileMenu({
           </a>
         )}
         {!file.webUrl && !file.isFolder && <Versions file={file} />}
+        {file.isFolder && <KeepCopy folder={file} />}
         <button type="button" disabled={busy} onClick={onMove}>
           Move to another folder
         </button>
@@ -109,11 +111,6 @@ interface Version {
   size: number;
   kept: boolean;
 }
-
-const times = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
 
 /** A button that becomes the list of earlier contents that Google still has. */
 function Versions({ file }: { file: File }) {
