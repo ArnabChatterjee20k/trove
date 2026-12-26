@@ -29,6 +29,11 @@ type Config struct {
 	// ThumbnailTime is how long one thumbnail may take. Stuck ones would use up
 	// the browser's connections.
 	ThumbnailTime time.Duration
+	// Background ends work that no request waits for.
+	Background context.Context
+	// CopyEvery is how often second copies are brought up to date by themselves;
+	// 0 means never.
+	CopyEvery time.Duration
 	// Wait pauses before trying again.
 	Wait func(ctx context.Context, d time.Duration) error
 }
@@ -38,18 +43,23 @@ type server struct {
 	guard    guard
 	signIns  signIns
 	adapters adapters
-	syncs    locks         // by account ID
-	uploads  locks         // by upload ID
-	starts   locks         // by the file being uploaded
-	folders  locks         // by parent and name
-	lost     sync.Map      // accounts where a folder may have been made without an answer
-	finding  locks         // by account, while looking for lost folders
+	syncs    locks    // by account ID
+	uploads  locks    // by upload ID
+	starts   locks    // by the file being uploaded
+	folders  locks    // by parent and name
+	lost     sync.Map // accounts where a folder may have been made without an answer
+	finding  locks    // by account, while looking for lost folders
+	copies   copier
 	pieces   chan struct{} // limits how many pieces are in memory
 }
 
 // New serves the API under /api and the web app everywhere else.
 func New(config Config) http.Handler {
 	s := &server{Config: config, pieces: make(chan struct{}, maxPieces)}
+
+	if config.CopyEvery > 0 {
+		go s.copyRegularly()
+	}
 
 	private := http.NewServeMux()
 	private.HandleFunc("GET /api/session", func(w http.ResponseWriter, _ *http.Request) {
@@ -75,6 +85,10 @@ func New(config Config) http.Handler {
 	private.HandleFunc("GET /api/uploads/{id}", s.uploadProgress)
 	private.HandleFunc("PUT /api/uploads/{id}", s.uploadPiece)
 	private.HandleFunc("DELETE /api/uploads/{id}", s.cancelUpload)
+	private.HandleFunc("GET /api/copies", s.listCopies)
+	private.HandleFunc("POST /api/copies", s.copyNow)
+	private.HandleFunc("PUT /api/accounts/{account}/files/{file}/copy", s.keepCopy)
+	private.HandleFunc("DELETE /api/accounts/{account}/files/{file}/copy", s.stopCopy)
 	private.HandleFunc("POST /api/sync", s.sync)
 	private.HandleFunc("POST /api/google/connect", s.startSignIn)
 	private.HandleFunc("GET /api/google/callback", s.finishSignIn)

@@ -55,6 +55,14 @@ var migrations = []string{
 		hashed_from INTEGER NOT NULL DEFAULT 0,
 		hashes BLOB NOT NULL
 	) STRICT`,
+	`CREATE TABLE copies (
+		account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+		folder_id TEXT NOT NULL,
+		to_account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+		to_folder_id TEXT NOT NULL,
+		complete_at INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (account_id, folder_id)
+	) STRICT`,
 }
 
 // Store is an open database.

@@ -49,6 +49,7 @@ func startWith(t *testing.T, path, password string, fake http.Handler) (http.Han
 		Store: data, Password: password, Now: func() time.Time { return c.now },
 		PublicURL:     &url.URL{Scheme: "http", Host: "example.com"},
 		ThumbnailTime: time.Second,
+		Background:    t.Context(),
 		Wait:          func(context.Context, time.Duration) error { return nil },
 		Google: gdrive.NewProvider(gdrive.ProviderConfig{
 			ClientID: fakegoogle.ClientID, ClientSecret: fakegoogle.ClientSecret,
