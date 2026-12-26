@@ -36,7 +36,11 @@ func run() error {
 	if len(password) < minPassword {
 		return fmt.Errorf("set TROVE_PASSWORD in .env to at least %d characters", minPassword)
 	}
-	data, err := store.Open(ctx, filepath.Join(cmp.Or(os.Getenv("DATA_DIR"), "data"), "trove.db"))
+	dataDir := cmp.Or(os.Getenv("DATA_DIR"), "data")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	data, err := store.Open(ctx, filepath.Join(dataDir, "trove.db"))
 	if err != nil {
 		return err
 	}

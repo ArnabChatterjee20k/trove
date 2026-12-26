@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -65,7 +66,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := rand.Text()
-	if err := s.Store.AddSession(r.Context(), hash(token), s.Now(), s.Now().Add(sessionLength)); err != nil {
+	if err := s.Store.AddSession(r.Context(), s.hash(token), s.Now(), s.Now().Add(sessionLength)); err != nil {
 		internalError(w, "save login", err)
 		return
 	}
@@ -75,7 +76,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(cookieName); err == nil {
-		if err := s.Store.RemoveSession(r.Context(), hash(cookie.Value)); err != nil {
+		if err := s.Store.RemoveSession(r.Context(), s.hash(cookie.Value)); err != nil {
 			internalError(w, "end login", err)
 			return
 		}
@@ -92,7 +93,7 @@ func (s *server) loggedIn(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "Log in first.")
 			return
 		}
-		valid, err := s.Store.HasSession(r.Context(), hash(cookie.Value), s.Now())
+		valid, err := s.Store.HasSession(r.Context(), s.hash(cookie.Value), s.Now())
 		if err != nil {
 			internalError(w, "check login", err)
 			return
@@ -114,10 +115,12 @@ func setCookie(w http.ResponseWriter, value string, maxAge int) {
 	})
 }
 
-// hash keeps usable logins out of the database.
-func hash(token string) []byte {
-	sum := sha256.Sum256([]byte(token))
-	return sum[:]
+// hash keeps usable logins out of the database. It includes the password, so
+// a new password ends every login.
+func (s *server) hash(token string) []byte {
+	mac := hmac.New(sha256.New, []byte(s.Password))
+	mac.Write([]byte(token))
+	return mac.Sum(nil)
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {

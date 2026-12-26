@@ -24,6 +24,11 @@ func start(t *testing.T) (http.Handler, *clock) {
 
 func startAt(t *testing.T, path string) (http.Handler, *clock) {
 	t.Helper()
+	return startWith(t, path, password)
+}
+
+func startWith(t *testing.T, path, password string) (http.Handler, *clock) {
+	t.Helper()
 	data, err := store.Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +87,15 @@ func TestLoginSurvivesRestartAndExpires(t *testing.T) {
 	wantStatus(t, send(restarted, "GET", "/api/unknown", "", cookie), http.StatusNotFound)
 	c.now = c.now.Add(30 * 24 * time.Hour)
 	wantStatus(t, send(restarted, "GET", "/api/session", "", cookie), http.StatusUnauthorized)
+}
+
+func TestNewPasswordEndsOldLogins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "trove.db")
+	before, _ := startWith(t, path, "old-password")
+	resp := tryPassword(before, "old-password")
+	wantStatus(t, resp, http.StatusNoContent)
+	after, _ := startWith(t, path, "new-password")
+	wantStatus(t, send(after, "GET", "/api/session", "", resp.Cookies()[0]), http.StatusUnauthorized)
 }
 
 func TestLogoutEndsTheLogin(t *testing.T) {
