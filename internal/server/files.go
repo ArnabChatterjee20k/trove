@@ -27,14 +27,22 @@ type fileJSON struct {
 	Size      int64     `json:"size"`
 	Modified  time.Time `json:"modified"`
 	WebURL    string    `json:"webUrl,omitempty"`
-	Location  string    `json:"location,omitempty"` // only for search results
+	// HasPicture says that a thumbnail is likely; Google makes them with a delay.
+	HasPicture bool   `json:"hasPicture,omitempty"`
+	Location   string `json:"location,omitempty"` // only for search results
 }
 
 func toFileJSON(accountID string, f storage.File) fileJSON {
 	return fileJSON{
 		AccountID: accountID, ID: f.ID, Name: f.Name, IsFolder: f.IsFolder,
 		Size: f.Size, Modified: f.Modified, WebURL: f.WebURL,
+		HasPicture: hasPicture(f),
 	}
+}
+
+func hasPicture(f storage.File) bool {
+	return strings.HasPrefix(f.MIMEType, "image/") || strings.HasPrefix(f.MIMEType, "video/") ||
+		f.MIMEType == "application/pdf" || f.WebURL != ""
 }
 
 // inOrder sorts folders first, then by name.
@@ -234,6 +242,36 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 	if n, err := io.Copy(w, content); err != nil {
 		log.Printf("download stopped after %d of %d bytes: %v", n, size, err)
 		panic(http.ErrAbortHandler) // breaks the connection, so the browser reports a failed download
+	}
+}
+
+// thumbnail passes a small picture through. Neither Trove nor the browser keeps it.
+func (s *server) thumbnail(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), s.ThumbnailTime)
+	defer cancel()
+	adapter, err := s.adapterByID(ctx, r.PathValue("account"))
+	var picture io.ReadCloser
+	var mimeType string
+	if err == nil {
+		picture, mimeType, err = adapter.Thumbnail(ctx, r.PathValue("file"))
+	}
+	if err != nil {
+		if !errors.Is(err, storage.ErrNotFound) && r.Context().Err() == nil {
+			log.Printf("thumbnail: %v", err)
+		}
+		writeError(w, http.StatusNotFound, "This file has no picture.")
+		return
+	}
+	defer func() { _ = picture.Close() }()
+	// Only plain pictures: an SVG or a web page could run code here.
+	if !slices.Contains([]string{"image/jpeg", "image/png", "image/webp", "image/gif"}, mimeType) {
+		writeError(w, http.StatusNotFound, "This file has no picture.")
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Cache-Control", "no-store")
+	if _, err := io.Copy(w, picture); err != nil {
+		panic(http.ErrAbortHandler)
 	}
 }
 

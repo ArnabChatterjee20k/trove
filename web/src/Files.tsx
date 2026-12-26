@@ -14,6 +14,7 @@ export interface File {
   size: number;
   modified: string;
   webUrl?: string;
+  hasPicture?: boolean;
   /** The folders it is in, for search results that are not at the top. */
   location?: string;
 }
@@ -41,6 +42,9 @@ function decode(part: string): string {
   }
 }
 
+/** Whether the owner last chose pictures instead of a list, on this device. */
+const viewKey = "trove-pictures";
+
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
 export function Files({ path }: { path: string }) {
@@ -62,6 +66,9 @@ export function Files({ path }: { path: string }) {
   const [menu, setMenu] = useState<File>();
   const [moving, setMoving] = useState<File>();
   const [chosen, setChosen] = useState("");
+  const [pictures, setPictures] = useState(
+    () => localStorage.getItem(viewKey) === "yes",
+  );
   const uploaded = useUploads().filter(
     ({ state }) => state === "done" || state === "unchanged",
   ).length;
@@ -133,6 +140,11 @@ export function Files({ path }: { path: string }) {
     }
   }
 
+  function switchView() {
+    localStorage.setItem(viewKey, pictures ? "no" : "yes");
+    setPictures(!pictures);
+  }
+
   function find(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const words = new FormData(event.currentTarget).get("words");
@@ -164,6 +176,9 @@ export function Files({ path }: { path: string }) {
             {name}
           </Link>
         ))}
+        <button type="button" onClick={switchView}>
+          {pictures ? "Show list" : "Show pictures"}
+        </button>
       </nav>
       {!search && (
         <div className="actions">
@@ -234,9 +249,10 @@ export function Files({ path }: { path: string }) {
       {empty && synced && (
         <p>{search ? "Nothing has this name." : "This folder is empty."}</p>
       )}
-      <ul className="files">
+      <ul className={pictures ? "files pictures" : "files"}>
         {listing?.files.map((file) => (
           <li key={`${file.accountId}/${file.id}`}>
+            {pictures && <Picture key={file.modified} file={file} />}
             <Name file={file} />
             <small>
               {file.location && <span>in {file.location}</span>}
@@ -265,6 +281,29 @@ export function Files({ path }: { path: string }) {
         <p>There are more results. Add a word to narrow them.</p>
       )}
     </section>
+  );
+}
+
+/**
+ * A file's thumbnail, or its symbol when there is none. The time in the address
+ * stops the browser from showing the picture from before a change.
+ */
+function Picture({ file }: { file: File }) {
+  const [missing, setMissing] = useState(!file.hasPicture);
+  if (missing)
+    return (
+      <div className="picture" aria-hidden="true">
+        {file.isFolder ? "📁" : "📄"}
+      </div>
+    );
+  return (
+    <img
+      className="picture"
+      src={`/api/accounts/${encode(file.accountId)}/files/${encode(file.id)}/thumbnail?v=${encode(file.modified)}`}
+      alt=""
+      loading="lazy"
+      onError={() => setMissing(true)}
+    />
   );
 }
 

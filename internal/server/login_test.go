@@ -47,7 +47,8 @@ func startWith(t *testing.T, path, password string, fake http.Handler) (http.Han
 			"assets/app.js": {Data: []byte("code")},
 		},
 		Store: data, Password: password, Now: func() time.Time { return c.now },
-		PublicURL: &url.URL{Scheme: "http", Host: "example.com"},
+		PublicURL:     &url.URL{Scheme: "http", Host: "example.com"},
+		ThumbnailTime: time.Second,
 		Google: gdrive.NewProvider(gdrive.ProviderConfig{
 			ClientID: fakegoogle.ClientID, ClientSecret: fakegoogle.ClientSecret,
 			RedirectURL: "http://example.com/api/google/callback", FakeURL: google.URL,

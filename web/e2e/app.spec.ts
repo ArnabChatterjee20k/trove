@@ -34,6 +34,23 @@ test("connect a Google account and see its space", async ({ page }) => {
   expect(new URL(page.url()).search).toBe("");
 });
 
+test("see files as pictures, also after a reload", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Trip to Goa" }).click();
+  await page.getByRole("button", { name: "Show pictures" }).click();
+  const picture = page.getByRole("listitem").filter({ hasText: "beach 1" });
+  const width = () =>
+    picture
+      .locator("img")
+      .evaluate((img: HTMLImageElement) => img.naturalWidth);
+  await expect.poll(width).toBe(220);
+  await page.reload();
+  await expect.poll(width).toBe(220);
+  await expect(picture.locator("img")).toHaveAttribute("src", /\?v=2020-/);
+  await page.getByRole("button", { name: "Show list" }).click();
+  await expect(picture.locator("img")).toHaveCount(0);
+});
+
 test("browse folders and download a file", async ({ page }) => {
   await login(page);
   await expect(page.getByRole("link", { name: "Budget" })).toHaveAttribute(

@@ -1,8 +1,11 @@
 package gdrive_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -144,5 +147,51 @@ func TestLostAnswerMakesOneFolder(t *testing.T) {
 	}
 	if ids := google.IDs(); len(ids) != 1 || ids[0] != folder.ID {
 		t.Fatalf("folders = %v, want only %s", ids, folder.ID)
+	}
+}
+
+// pictureAt is a Google whose thumbnail is at link. Asked there, it redirects.
+type pictureAt struct {
+	link, redirect string
+	asked          []string
+}
+
+func (p *pictureAt) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "www.googleapis.com" {
+		body, err := json.Marshal(map[string]string{"thumbnailLink": p.link})
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, err
+	}
+	p.asked = append(p.asked, r.URL.String())
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: r}
+	if p.redirect != "" && r.URL.String() == p.link {
+		resp.StatusCode = http.StatusFound
+		resp.Header.Set("Location", p.redirect)
+	}
+	return resp, nil
+}
+
+func TestTokenOnlyGoesToGoogle(t *testing.T) {
+	const good = "https://lh3.googleusercontent.com/a"
+	for _, test := range []struct {
+		link, redirect string
+		asked          int
+	}{
+		{good, "", 1},
+		{good, "https://lh4.googleusercontent.com/b", 2},
+		{good, "http://lh3.googleusercontent.com:8080/b", 1},
+		{good, "https://evil.example/b", 1},
+		{"http://lh3.googleusercontent.com/a", "", 0},
+		{"https://lh3.googleusercontent.com:8443/a", "", 0},
+		{"https://[::1%25.google.com]/a", "", 0},
+		{"https://evil.example/.google.com", "", 0},
+		{"https://evilgoogle.com/a", "", 0},
+	} {
+		google := &pictureAt{link: test.link, redirect: test.redirect}
+		drive := gdrive.New(gdrive.DefaultBaseURL, &http.Client{Transport: google},
+			func(context.Context, string) (string, error) { return "secret", nil })
+		_, _, err := drive.Thumbnail(t.Context(), "x")
+		if len(google.asked) != test.asked || (err == nil) != (test.asked == 1 && test.redirect == "" || test.asked == 2) {
+			t.Errorf("%s to %s: asked %q, %v", test.link, test.redirect, google.asked, err)
+		}
 	}
 }

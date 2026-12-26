@@ -13,6 +13,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,7 +52,16 @@ var _ storage.Adapter = (*Drive)(nil)
 
 // New connects to the Drive API at baseURL.
 func New(baseURL string, client *http.Client, token TokenSource) *Drive {
-	return &Drive{baseURL: baseURL, client: client, token: token, Wait: wait}
+	d := &Drive{baseURL: baseURL, token: token, Wait: wait}
+	guarded := *client
+	guarded.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) == 10 || !d.isGoogle(r.URL) {
+			return errors.New("redirected to an unexpected address")
+		}
+		return nil
+	}
+	d.client = &guarded
+	return d
 }
 
 // PieceSize implements storage.Adapter.
@@ -317,6 +327,40 @@ func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, int64, erro
 		return nil, 0, err
 	}
 	return resp.Body, resp.ContentLength, nil
+}
+
+// Thumbnail implements storage.Adapter.
+func (d *Drive) Thumbnail(ctx context.Context, id string) (io.ReadCloser, string, error) {
+	var f struct {
+		ThumbnailLink string `json:"thumbnailLink"`
+	}
+	err := d.getJSON(ctx, "/drive/v3/files/"+url.PathEscape(id), url.Values{"fields": {"thumbnailLink"}}, &f)
+	if err != nil {
+		return nil, "", err
+	}
+	if f.ThumbnailLink == "" {
+		return nil, "", storage.ErrNotFound
+	}
+	if link, err := url.Parse(f.ThumbnailLink); err != nil || !d.isGoogle(link) {
+		return nil, "", errors.New("gdrive: thumbnail at an unexpected address")
+	}
+	resp, err := d.do(ctx, http.MethodGet, f.ThumbnailLink, nil, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer closeBody(resp)
+		return nil, "", apiError(resp)
+	}
+	return resp.Body, resp.Header.Get("Content-Type"), nil
+}
+
+var googleHost = regexp.MustCompile(`^([a-z0-9-]+\.)+(googleapis|googleusercontent|google)\.com$`)
+
+// isGoogle guards the access token: it opens the whole account.
+func (d *Drive) isGoogle(u *url.URL) bool {
+	return u.Scheme == "https" && googleHost.MatchString(u.Host) ||
+		d.baseURL != DefaultBaseURL && u.Scheme+"://"+u.Host == d.baseURL // the fake one
 }
 
 // Trash implements storage.Adapter.

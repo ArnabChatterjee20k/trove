@@ -1,6 +1,6 @@
 # Status
-Working for users now: app login; up to 3 Google accounts as one drive; browse, search, download; upload files and folders; make, rename, move, trash and restore (all tested with the fake Google only).
-In progress: milestone 4 (thumbnails, previews, older versions, folder download).
+Working for users now: app login; up to 3 Google accounts as one drive; browse, search, download; upload files and folders; make, rename, move, trash and restore; see files as pictures (all tested with the fake Google only).
+In progress: milestone 4: previews, older versions and folder download are left.
 Blocked, needs the owner: trying it with real Google. That needs a Google Cloud project, an OAuth client and `.env`; see README.md.
 Next: milestone 5 (important folders on two accounts).
 Known problems: never tried with real Google or on a real phone. The Docker setup in README.md was tried with the fake: a 300 MB file came back identical, with about 22 MB of memory used and nothing of it left on disk.
