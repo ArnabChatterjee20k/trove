@@ -422,7 +422,7 @@ func uploadError(w http.ResponseWriter, action string, err error) {
 	case errors.Is(err, errPosition):
 		writeError(w, http.StatusBadRequest, "This piece has the wrong size.")
 	case errors.Is(err, storage.ErrNotFound):
-		writeError(w, http.StatusNotFound, "This account or folder is gone.")
+		writeError(w, http.StatusNotFound, "This file, folder or account is gone.")
 	case errors.Is(err, storage.ErrUnauthorized):
 		writeError(w, http.StatusConflict, "Google signed this account out. Connect it again on the Accounts page.")
 	case errors.Is(err, storage.ErrFull), errors.Is(err, errNoSpace):

@@ -42,6 +42,15 @@ type Adapter interface {
 	// Rename changes a file's name and keeps the given modified time. Files in
 	// the trash are ErrNotFound.
 	Rename(ctx context.Context, id, name string, modified time.Time) (File, error)
+	// Move puts a file or folder into another folder. An empty parentID means
+	// the top folder.
+	Move(ctx context.Context, id, parentID string) (File, error)
+	// Restore takes a file out of the trash. It is ErrNotFound when the file
+	// stays there because its folder is in the trash.
+	Restore(ctx context.Context, id string) (File, error)
+	// ListTrash is List for the trash. Files that are only there because their
+	// folder is are left out.
+	ListTrash(ctx context.Context, pageToken string) (Page, error)
 	// Trash moves a file or folder to the trash. Nothing deletes for good.
 	Trash(ctx context.Context, id string) error
 	// PieceSize is the number every piece but the last must be a multiple of.

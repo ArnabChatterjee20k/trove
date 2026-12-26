@@ -80,6 +80,11 @@ type metadata struct {
 	WebViewLink    string    `json:"webViewLink,omitempty"`
 }
 
+type listedFile struct {
+	metadata
+	ExplicitlyTrashed bool `json:"explicitlyTrashed"`
+}
+
 type changedFile struct {
 	metadata
 	Trashed   bool `json:"trashed"`
@@ -335,7 +340,7 @@ func (g *Google) list(w http.ResponseWriter, r *http.Request) {
 	g.reads++
 	var files []*file
 	for _, f := range g.files {
-		if !g.inTrash(f) {
+		if g.inTrash(f) == strings.Contains(r.URL.Query().Get("q"), "trashed = true") {
 			files = append(files, f)
 		}
 	}
@@ -350,11 +355,11 @@ func (g *Google) list(w http.ResponseWriter, r *http.Request) {
 	}
 	end := min(start+g.PageSize, len(files))
 	page := struct {
-		Next  string     `json:"nextPageToken,omitempty"`
-		Files []metadata `json:"files"`
-	}{Files: []metadata{}}
+		Next  string       `json:"nextPageToken,omitempty"`
+		Files []listedFile `json:"files"`
+	}{Files: []listedFile{}}
 	for _, f := range files[start:end] {
-		page.Files = append(page.Files, f.meta)
+		page.Files = append(page.Files, listedFile{f.meta, f.trashed})
 	}
 	if end < len(files) {
 		page.Next = strconv.Itoa(end)
@@ -427,6 +432,13 @@ func (g *Google) update(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&change); err != nil {
 		writeError(w, http.StatusBadRequest, "badRequest")
 		return
+	}
+	if to := r.URL.Query().Get("addParents"); to != "" {
+		if r.URL.Query().Get("removeParents") != f.meta.Parents[0] {
+			writeError(w, http.StatusForbidden, "cannotAddParent") // a file has one parent
+			return
+		}
+		f.meta.Parents = []string{to}
 	}
 	g.changes = append(g.changes, f.meta.ID)
 	if g.dropRename {
