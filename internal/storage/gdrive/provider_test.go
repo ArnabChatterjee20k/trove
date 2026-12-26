@@ -58,6 +58,11 @@ func TestSignInAndTokens(t *testing.T) {
 	if err := space(); err != nil || google.Refreshes() != 2 {
 		t.Fatalf("after an hour: %v, %d refreshes, want 2", err, google.Refreshes())
 	}
+	// After the computer slept, the clock can say the token is still good.
+	google.ExpireAccess()
+	if err := space(); err != nil || google.Refreshes() != 3 {
+		t.Fatalf("after Google refused the token: %v, %d refreshes, want 3", err, google.Refreshes())
+	}
 	google.SignOut()
 	now = now.Add(time.Hour)
 	if err := space(); !errors.Is(err, storage.ErrUnauthorized) {

@@ -19,7 +19,7 @@ func connect(t *testing.T, token string) (*gdrive.Drive, *fakegoogle.Google) {
 	google := fakegoogle.New()
 	server := httptest.NewServer(google)
 	t.Cleanup(server.Close)
-	source := func(context.Context) (string, error) { return token, nil }
+	source := func(context.Context, string) (string, error) { return token, nil }
 	return gdrive.New(server.URL, server.Client(), source), google
 }
 
@@ -63,7 +63,6 @@ func TestErrors(t *testing.T) {
 		reason string
 		want   error
 	}{
-		{"signed out", http.StatusUnauthorized, "authError", storage.ErrUnauthorized},
 		{"rate limit", http.StatusForbidden, "userRateLimitExceeded", storage.ErrRateLimited},
 		{"too many requests", http.StatusTooManyRequests, "", storage.ErrRateLimited},
 		{"full", http.StatusForbidden, "storageQuotaExceeded", storage.ErrFull},
@@ -108,7 +107,7 @@ func TestExpiredSession(t *testing.T) {
 }
 
 func TestNetworkErrorHidesSession(t *testing.T) {
-	source := func(context.Context) (string, error) { return "t", nil }
+	source := func(context.Context, string) (string, error) { return "t", nil }
 	client := &http.Client{Transport: brokenNetwork{}}
 	drive := gdrive.New("https://drive.invalid", client, source)
 	_, err := drive.UploadPiece(t.Context(), "https://drive.invalid/?upload_id=secret", 0, 1, []byte("x"))

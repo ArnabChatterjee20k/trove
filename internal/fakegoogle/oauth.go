@@ -19,6 +19,13 @@ func (g *Google) SignOut() {
 	g.signedOut = true
 }
 
+// ExpireAccess makes Google refuse the current access token until it is renewed.
+func (g *Google) ExpireAccess() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.expired = true
+}
+
 // Refreshes counts how often an access token was renewed.
 func (g *Google) Refreshes() int {
 	g.mu.Lock()
@@ -73,5 +80,6 @@ func (g *Google) token(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "unsupported_grant_type")
 		return
 	}
+	g.expired = false
 	writeJSON(w, answer)
 }

@@ -27,8 +27,9 @@ const (
 	fileFields = "id,name,parents,mimeType,size,modifiedTime,sha256Checksum"
 )
 
-// TokenSource returns a valid access token, refreshing it when needed.
-type TokenSource func(ctx context.Context) (string, error)
+// TokenSource returns an access token, refreshing it when needed. A token that
+// Google just refused is passed in, so it is not handed out again.
+type TokenSource func(ctx context.Context, refused string) (string, error)
 
 // Drive is one connected Google account.
 type Drive struct {
@@ -223,17 +224,31 @@ func (d *Drive) getJSON(ctx context.Context, path string, query url.Values, into
 	return nil
 }
 
+// do sends a request. Google can refuse a token that looks valid here, for
+// example after the computer slept, so that gets one more try.
 func (d *Drive) do(ctx context.Context, method, target string, body []byte, header http.Header) (*http.Response, error) {
-	token, err := d.token(ctx)
+	token, err := d.token(ctx, "")
 	if err != nil {
 		return nil, err
 	}
+	resp, err := d.send(ctx, token, method, target, body, header)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	closeBody(resp)
+	if token, err = d.token(ctx, token); err != nil {
+		return nil, err
+	}
+	return d.send(ctx, token, method, target, body, header)
+}
+
+func (d *Drive) send(ctx context.Context, token, method, target string, body []byte, header http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
 		return nil, errors.New("gdrive: invalid request address")
 	}
 	if header != nil {
-		req.Header = header
+		req.Header = header.Clone()
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := d.client.Do(req)

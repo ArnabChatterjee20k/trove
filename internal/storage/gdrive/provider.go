@@ -92,7 +92,7 @@ func (p *Provider) Connect(ctx context.Context, code, verifier string) (storage.
 	if t.RefreshToken == "" || !slices.Contains(strings.Fields(t.Scope), scope) {
 		return storage.Account{}, "", errors.New("gdrive: Google did not grant lasting access to Drive")
 	}
-	drive := New(p.apiURL, p.client, func(context.Context) (string, error) { return t.AccessToken, nil })
+	drive := New(p.apiURL, p.client, func(context.Context, string) (string, error) { return t.AccessToken, nil })
 	var about struct {
 		User struct {
 			PermissionID string `json:"permissionId"`
@@ -120,10 +120,10 @@ func (p *Provider) tokens(refreshToken string) TokenSource {
 	var mu sync.Mutex
 	var current string
 	var expires time.Time
-	return func(ctx context.Context) (string, error) {
+	return func(ctx context.Context, refused string) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if current != "" && p.Now().Before(expires) {
+		if current != "" && current != refused && p.Now().Before(expires) {
 			return current, nil
 		}
 		t, err := p.requestToken(ctx, url.Values{
@@ -165,7 +165,8 @@ func (p *Provider) requestToken(ctx context.Context, form url.Values) (tokenJSON
 	var t tokenJSON
 	err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&t)
 	switch {
-	case t.Error == "invalid_grant": // expired, revoked or used before
+	case t.Error == "invalid_grant", // expired, revoked or used before
+		t.Error == "unauthorized_client": // made for another client ID
 		return tokenJSON{}, storage.ErrUnauthorized
 	case resp.StatusCode != http.StatusOK:
 		return tokenJSON{}, fmt.Errorf("gdrive: get token: status %d %s", resp.StatusCode, t.Error)

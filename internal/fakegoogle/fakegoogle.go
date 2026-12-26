@@ -43,6 +43,7 @@ type Google struct {
 
 	codes     map[string]signIn
 	signedOut bool
+	expired   bool // the access token
 	refreshes int
 }
 
@@ -96,7 +97,7 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.token(w, r)
 		return
 	}
-	if g.signedOut || r.Header.Get("Authorization") != "Bearer "+Token {
+	if g.signedOut || g.expired || r.Header.Get("Authorization") != "Bearer "+Token {
 		writeError(w, http.StatusUnauthorized, "authError")
 		return
 	}
