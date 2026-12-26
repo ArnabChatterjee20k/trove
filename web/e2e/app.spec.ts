@@ -146,3 +146,30 @@ test("old results don't show under a new search", async ({ page }) => {
   await expect(page.getByText("Results for “budget”")).toBeVisible();
   await expect(notes).toBeHidden();
 });
+
+test("a second account joins the same list", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Accounts" }).click();
+  await page.getByRole("button", { name: "Connect a Google account" }).click();
+  await expect(page.getByText("100 GB free of 100 GB")).toBeVisible();
+  await page.getByRole("link", { name: "Files" }).click();
+  await expect(page.getByRole("link", { name: "tax 2025.pdf" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "notes.txt" })).toBeVisible();
+
+  const row = page.getByRole("listitem").filter({ hasText: "here.txt" });
+  const file = {
+    name: "here.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("x"),
+  };
+  await page.getByLabel("Upload to").selectOption("to owner@example.com");
+  await page.getByLabel("Upload files").setInputFiles(file);
+  await expect(row.getByText("owner@example.com")).toBeVisible();
+  await page.getByLabel("Upload to").selectOption({ index: 0 });
+  await page
+    .getByLabel("Upload files")
+    .setInputFiles({ ...file, name: "roomy here.txt" });
+  await expect(
+    row.filter({ hasText: "roomy" }).getByText("second@example.com"),
+  ).toBeVisible();
+});
