@@ -76,9 +76,13 @@ export function FileMenu({
         >
           Rename
         </button>
-        {!file.isFolder && !file.webUrl && (
-          <a className="button" href={`${fileAddress(file)}/content`} download>
-            Download
+        {!file.webUrl && (
+          <a
+            className="button"
+            href={`${fileAddress(file)}/${file.isFolder ? "zip" : "content"}`}
+            download
+          >
+            {file.isFolder ? "Download as ZIP" : "Download"}
           </a>
         )}
         <button type="button" disabled={busy} onClick={onMove}>

@@ -52,7 +52,7 @@ var _ storage.Adapter = (*Drive)(nil)
 
 // New connects to the Drive API at baseURL.
 func New(baseURL string, client *http.Client, token TokenSource) *Drive {
-	d := &Drive{baseURL: baseURL, token: token, Wait: wait}
+	d := &Drive{baseURL: baseURL, token: token, Wait: Wait}
 	guarded := *client
 	guarded.CheckRedirect = func(r *http.Request, via []*http.Request) error {
 		if len(via) == 10 || !d.isGoogle(r.URL) {
@@ -564,7 +564,8 @@ func (d *Drive) backOff(ctx context.Context, attempt int) error {
 	return d.Wait(ctx, time.Second<<attempt+rand.N(time.Second))
 }
 
-func wait(ctx context.Context, d time.Duration) error {
+// Wait pauses, but not longer than ctx lasts.
+func Wait(ctx context.Context, d time.Duration) error {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
@@ -635,6 +636,8 @@ func apiError(resp *http.Response) error {
 		return storage.ErrUnauthorized
 	case resp.StatusCode == http.StatusNotFound:
 		return storage.ErrNotFound
+	case strings.HasPrefix(reason, "cannotDownload"): // such as cannotDownloadAbusiveFile
+		return storage.ErrRefused
 	case reason == "storageQuotaExceeded":
 		return storage.ErrFull
 	case resp.StatusCode == http.StatusTooManyRequests,

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,16 +44,18 @@ type Google struct {
 
 	id, accessToken, refreshToken string
 
-	mu           sync.Mutex
-	mux          *http.ServeMux
-	files        []*file
-	uploads      map[string]*upload
-	nextID       int
-	fail         *failure
-	changes      []string
-	reads        int
-	oldestCursor int
-	cut          bool
+	mu               sync.Mutex
+	mux              *http.ServeMux
+	files            []*file
+	uploads          map[string]*upload
+	nextID           int
+	fail             *failure
+	changes          []string
+	reads            int
+	oldestCursor     int
+	cut              bool
+	cutNext          string
+	refused, refusal string
 
 	codes         map[string]signIn
 	signedOut     bool
@@ -253,6 +256,27 @@ func (g *Google) CutDownloads() {
 	g.cut = true
 }
 
+// CutNext drops the connection halfway through the next download of a file.
+func (g *Google) CutNext(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.cutNext = id
+}
+
+// FailOpen refuses downloads of the files with this name.
+func (g *Google) FailOpen(name, reason string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refused, g.refusal = name, reason
+}
+
+// Delete removes a file for good, without a change that says so.
+func (g *Google) Delete(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.files = slices.DeleteFunc(g.files, func(f *file) bool { return f.meta.ID == id })
+}
+
 // Rename changes a file's name.
 func (g *Google) Rename(id, name string) { g.change(id, func(f *file) { f.meta.Name = name }) }
 
@@ -432,9 +456,12 @@ func (g *Google) download(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case f == nil:
 		writeError(w, http.StatusNotFound, "notFound")
+	case r.URL.Query().Get("alt") == "media" && g.refused == f.meta.Name:
+		writeError(w, http.StatusForbidden, g.refusal)
 	case r.URL.Query().Get("alt") == "media":
 		w.Header().Set("Content-Length", strconv.Itoa(len(f.content)))
-		if g.cut {
+		if g.cut || g.cutNext == id {
+			g.cutNext = ""
 			_, _ = w.Write(f.content[:len(f.content)/2])
 			panic(http.ErrAbortHandler)
 		}

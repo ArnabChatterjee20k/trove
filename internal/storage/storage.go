@@ -14,6 +14,7 @@ var (
 	ErrNotFound       = errors.New("storage: file not found")
 	ErrUnauthorized   = errors.New("storage: account must be reconnected")
 	ErrRateLimited    = errors.New("storage: too many requests")
+	ErrRefused        = errors.New("storage: this file can't be downloaded")
 	ErrFull           = errors.New("storage: account is full")
 	ErrCursorExpired  = errors.New("storage: cursor expired, list everything again")
 	ErrSessionExpired = errors.New("storage: upload session expired, start again")
