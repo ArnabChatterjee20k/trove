@@ -12,11 +12,13 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"trove/internal/storage"
+	"trove/internal/store"
 )
 
 // zipEntry is a file or folder and where it goes in a ZIP.
@@ -42,7 +44,7 @@ func (s *server) downloadFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	var entries []zipEntry
 	if err == nil {
-		entries, err = s.zipEntries(ctx, accountID, folder.ID, "", 0)
+		entries, err = s.zipEntries(ctx, accountID, folder.ID)
 	}
 	if err != nil {
 		openError(w, err)
@@ -61,37 +63,43 @@ func (s *server) downloadFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 // zipEntries lists everything in a folder, each folder before what is in it.
-func (s *server) zipEntries(ctx context.Context, accountID, folderID, inside string, depth int) ([]zipEntry, error) {
-	if depth > 200 {
-		return nil, errors.New("folders are nested too deeply")
-	}
-	files, err := s.Store.Folder(ctx, accountID, folderID)
+func (s *server) zipEntries(ctx context.Context, accountID, folderID string) ([]zipEntry, error) {
+	files, err := s.Store.Tree(ctx, accountID, folderID)
 	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(files, func(a, b storage.File) int { return strings.Compare(a.Name+"\x00"+a.ID, b.Name+"\x00"+b.ID) })
-	var entries []zipEntry
-	taken := map[string]bool{}
-	if inside == "" {
-		taken[strings.ToLower(missingNote)] = true
-	}
+	slices.SortFunc(files, func(a, b store.StoredFile) int { return strings.Compare(a.Name+"\x00"+a.ID, b.Name+"\x00"+b.ID) })
+	inFolder := map[string][]storage.File{}
 	for _, f := range files {
-		entry := zipEntry{f, inside + freeName(f.Name, taken)}
-		entries = append(entries, entry)
-		if f.IsFolder {
-			more, err := s.zipEntries(ctx, accountID, f.ID, entry.path+"/", depth+1)
-			if err != nil {
-				return nil, err
+		inFolder[f.ParentID] = append(inFolder[f.ParentID], f.File)
+	}
+	entries := make([]zipEntry, 0, len(files))
+	var add func(folderID, inside string)
+	add = func(folderID, inside string) {
+		taken := map[string]int{}
+		if inside == "" {
+			taken[store.SimpleName(missingNote)] = 2
+		}
+		content := inFolder[folderID]
+		delete(inFolder, folderID) // ends a loop, should there ever be one
+		for _, f := range content {
+			entry := zipEntry{f, inside + freeName(f.Name, taken)}
+			entries = append(entries, entry)
+			if f.IsFolder {
+				add(f.ID, entry.path+"/")
 			}
-			entries = append(entries, more...)
 		}
 	}
+	add(folderID, "")
 	return entries, nil
 }
 
+var windowsDevice = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
+
 // freeName makes a name safe to unpack on every system, and different from the
-// others in its folder. Drive allows both slashes and the same name twice.
-func freeName(name string, taken map[string]bool) string {
+// others in its folder. Drive allows slashes, very long names and the same name
+// twice. taken holds the next number to try for each name.
+func freeName(name string, taken map[string]int) string {
 	name = strings.Map(func(r rune) rune {
 		if r < ' ' || strings.ContainsRune(`/\:*?"<>|`, r) {
 			return '_'
@@ -99,15 +107,26 @@ func freeName(name string, taken map[string]bool) string {
 		return r
 	}, name)
 	name = strings.TrimRight(name, ". ") // Windows drops these; it also covers ".."
-	if name == "" {
-		name = "_"
+	if name == "" || windowsDevice.MatchString(name) {
+		name = "_" + name
 	}
-	extension := path.Ext(name)
+	const longest = 200 // bytes; systems allow 255
+	stem, extension := name, path.Ext(name)
+	if extension == name || len(extension) > 20 {
+		extension = ""
+	}
+	stem = strings.TrimSuffix(stem, extension)
+	if len(stem) > longest {
+		stem = strings.TrimRight(strings.ToValidUTF8(stem[:longest], ""), ". ")
+	}
+	name = stem + extension
+	key := store.SimpleName(name)
 	free := name
-	for i := 2; taken[strings.ToLower(free)]; i++ {
-		free = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, extension), i, extension)
+	for i := max(taken[key], 2); taken[store.SimpleName(free)] > 0; i++ {
+		free = fmt.Sprintf("%s (%d)%s", stem, i, extension)
+		taken[key] = i + 1
 	}
-	taken[strings.ToLower(free)] = true
+	taken[store.SimpleName(free)] = max(taken[store.SimpleName(free)], 2)
 	return free
 }
 
@@ -136,6 +155,10 @@ func (s *server) writeZip(ctx context.Context, w io.Writer, adapter storage.Adap
 			missing = append(missing, entry.path+": was deleted in the meantime")
 			continue
 		}
+		if errors.Is(err, storage.ErrRefused) {
+			missing = append(missing, entry.path+": Google refuses to hand it out")
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -156,7 +179,7 @@ var errChanged = errors.New("a file changed while it was downloaded")
 
 // copyFile copies a whole file to where start says. When the connection drops
 // it continues where it stopped, and then checks that the parts belong together.
-// ErrNotFound means that start was not called.
+// ErrNotFound and ErrRefused mean that start was not called.
 func (s *server) copyFile(ctx context.Context, start func() (io.Writer, error), adapter storage.Adapter, f storage.File) error {
 	var to io.Writer
 	sum := sha256.New()
@@ -202,9 +225,9 @@ func (s *server) copyFile(ctx context.Context, start func() (io.Writer, error), 
 			}
 		}
 		switch {
-		case errors.Is(err, storage.ErrNotFound) && to != nil, errors.Is(err, storage.ErrBadPart):
+		case to != nil && (errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrRefused)), errors.Is(err, storage.ErrBadPart):
 			return errChanged
-		case errors.Is(err, storage.ErrNotFound), errors.Is(err, storage.ErrUnauthorized), try == 5, size < 0 && done > 0:
+		case errors.Is(err, storage.ErrNotFound), errors.Is(err, storage.ErrRefused), errors.Is(err, storage.ErrUnauthorized), try == 5, size < 0 && done > 0:
 			return err
 		}
 		if err := s.Wait(ctx, time.Second<<try); err != nil {

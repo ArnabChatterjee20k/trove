@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"trove/internal/fakegoogle"
+	"trove/internal/store"
 )
 
 func TestDownloadFolder(t *testing.T) {
@@ -106,4 +108,41 @@ func TestFileInFolderChangesDuringTheDownload(t *testing.T) {
 		}
 	}()
 	send(handler, "GET", "/api/accounts/account-1/files/"+trip+"/zip", "", cookie)
+}
+
+func TestNamesInAZip(t *testing.T) {
+	google := fakegoogle.New()
+	trip := google.AddFolder("Trip", "")
+	long := strings.Repeat("\u0939", 100)
+	for _, name := range []string{"caf\u00e9.txt", "cafe\u0301.txt", "CON", "aux.txt", long + ".jpg", long + "x.jpg", ".env", ".env", "a.txt", "a.txt", "a.txt", "a (2).txt"} {
+		google.AddFileIn(trip, name, []byte("x"))
+	}
+	google.AddFolder("A.txt", trip)
+	handler, cookie := connected(t, google)
+	google.FailOpen("aux.txt", "cannotDownloadAbusiveFile")
+	resp := send(handler, "GET", "/api/accounts/account-1/files/"+trip+"/zip", "", cookie)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, f := range z.File {
+		name := store.SimpleName(strings.TrimSuffix(f.Name, "/"))
+		if seen[name] || len(f.Name) > 255 {
+			t.Errorf("%q is taken or too long", f.Name)
+		}
+		seen[name] = true
+	}
+	for _, name := range []string{"_con", "a.txt", "a (2).txt", "a (3).txt", ".env", ".env (2)", "not included.txt"} {
+		if !seen[name] {
+			t.Errorf("no %s in %v", name, seen)
+		}
+	}
+	if len(seen) != 13 { // without aux.txt, with the note
+		t.Errorf("%d names: %v", len(seen), seen)
+	}
 }

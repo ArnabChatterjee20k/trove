@@ -243,6 +243,8 @@ func openError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "This file is gone. It may have been deleted.")
 	case errors.Is(err, storage.ErrUnauthorized):
 		writeError(w, http.StatusConflict, "Google signed this account out. Connect it again on the Accounts page.")
+	case errors.Is(err, storage.ErrRefused):
+		writeError(w, http.StatusConflict, "Google refuses to hand out this file, for example because it looks harmful. Try it at drive.google.com.")
 	default:
 		internalError(w, "open file", err)
 	}

@@ -636,6 +636,8 @@ func apiError(resp *http.Response) error {
 		return storage.ErrUnauthorized
 	case resp.StatusCode == http.StatusNotFound:
 		return storage.ErrNotFound
+	case strings.HasPrefix(reason, "cannotDownload"): // such as cannotDownloadAbusiveFile
+		return storage.ErrRefused
 	case reason == "storageQuotaExceeded":
 		return storage.ErrFull
 	case resp.StatusCode == http.StatusTooManyRequests,

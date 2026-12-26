@@ -195,15 +195,28 @@ func (s *Store) findFiles(ctx context.Context, where string, args ...any) ([]Sto
 	return found, rows.Err()
 }
 
+// Tree returns everything in a folder and its subfolders, as it is at one
+// moment. Reading folder by folder can miss a file that is moved meanwhile.
+func (s *Store) Tree(ctx context.Context, accountID, folderID string) ([]StoredFile, error) {
+	return s.findFiles(ctx, `WHERE account_id = ?1 AND parent_id IN (
+		WITH RECURSIVE tree (id) AS (
+			VALUES (?2)
+			UNION SELECT files.id FROM files JOIN tree ON files.account_id = ?1 AND files.parent_id = tree.id
+		) SELECT id FROM tree)`, accountID, folderID)
+}
+
+// SimpleName is the same for names that differ only in upper and lower case, or
+// in how accents are written: Macs use the other way.
+func SimpleName(name string) string {
+	return norm.NFC.String(cases.Fold().String(strings.ToLower(norm.NFC.String(name))))
+}
+
 // Search returns the files of every account with all the words in their name,
 // in any order. SQLite only ignores case for English letters, so Go compares.
-// Accents can be written in two ways, and Macs use the other one.
 func (s *Store) Search(ctx context.Context, words []string) ([]StoredFile, error) {
-	fold := cases.Fold()
-	simple := func(text string) string { return norm.NFC.String(fold.String(strings.ToLower(norm.NFC.String(text)))) }
 	wanted := make([]string, len(words))
 	for i, word := range words {
-		wanted[i] = simple(word)
+		wanted[i] = SimpleName(word)
 	}
 	rows, err := s.db.QueryContext(ctx, "SELECT account_id, "+fileColumns+" FROM files")
 	if err != nil {
@@ -216,7 +229,7 @@ func (s *Store) Search(ctx context.Context, words []string) ([]StoredFile, error
 		if f.File, err = scanFile(rows, &f.AccountID); err != nil {
 			return nil, err
 		}
-		name := simple(f.Name)
+		name := SimpleName(f.Name)
 		if !slices.ContainsFunc(wanted, func(word string) bool { return !strings.Contains(name, word) }) {
 			found = append(found, f)
 		}

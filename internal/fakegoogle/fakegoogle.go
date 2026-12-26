@@ -44,17 +44,18 @@ type Google struct {
 
 	id, accessToken, refreshToken string
 
-	mu           sync.Mutex
-	mux          *http.ServeMux
-	files        []*file
-	uploads      map[string]*upload
-	nextID       int
-	fail         *failure
-	changes      []string
-	reads        int
-	oldestCursor int
-	cut          bool
-	cutNext      string
+	mu               sync.Mutex
+	mux              *http.ServeMux
+	files            []*file
+	uploads          map[string]*upload
+	nextID           int
+	fail             *failure
+	changes          []string
+	reads            int
+	oldestCursor     int
+	cut              bool
+	cutNext          string
+	refused, refusal string
 
 	codes         map[string]signIn
 	signedOut     bool
@@ -262,6 +263,13 @@ func (g *Google) CutNext(id string) {
 	g.cutNext = id
 }
 
+// FailOpen refuses downloads of the files with this name.
+func (g *Google) FailOpen(name, reason string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refused, g.refusal = name, reason
+}
+
 // Delete removes a file for good, without a change that says so.
 func (g *Google) Delete(id string) {
 	g.mu.Lock()
@@ -448,6 +456,8 @@ func (g *Google) download(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case f == nil:
 		writeError(w, http.StatusNotFound, "notFound")
+	case r.URL.Query().Get("alt") == "media" && g.refused == f.meta.Name:
+		writeError(w, http.StatusForbidden, g.refusal)
 	case r.URL.Query().Get("alt") == "media":
 		w.Header().Set("Content-Length", strconv.Itoa(len(f.content)))
 		if g.cut || g.cutNext == id {

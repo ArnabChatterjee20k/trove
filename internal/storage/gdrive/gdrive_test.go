@@ -71,6 +71,7 @@ func TestErrors(t *testing.T) {
 	}{
 		{"rate limit", http.StatusForbidden, "userRateLimitExceeded", storage.ErrRateLimited},
 		{"too many requests", http.StatusTooManyRequests, "", storage.ErrRateLimited},
+		{"flagged file", http.StatusForbidden, "cannotDownloadAbusiveFile", storage.ErrRefused},
 		{"full", http.StatusForbidden, "storageQuotaExceeded", storage.ErrFull},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
