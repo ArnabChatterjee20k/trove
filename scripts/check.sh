@@ -3,6 +3,7 @@
 # Prints only failures. Usage: check.sh [--fast]
 set -uo pipefail
 cd "$(dirname "$0")/.."
+export NO_COLOR=1
 fast=${1:-}
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT

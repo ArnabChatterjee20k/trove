@@ -66,6 +66,10 @@ button {
   cursor: pointer;
 }
 
+nav button {
+  margin-left: auto;
+}
+
 button:hover {
   background: var(--hover);
 }
@@ -91,10 +95,6 @@ nav {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem 1.25rem;
-}
-
-nav button {
-  margin-left: auto;
 }
 
 nav a {
