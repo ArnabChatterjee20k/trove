@@ -36,6 +36,9 @@ type Adapter interface {
 	// Open streams a file's content. The caller closes it. The size is what
 	// will be sent now, or -1 when unknown; reading fails if less arrives.
 	Open(ctx context.Context, id string) (content io.ReadCloser, size int64, err error)
+	// Thumbnail streams a small picture of a file. The caller closes it. It is
+	// ErrNotFound when the file has none.
+	Thumbnail(ctx context.Context, id string) (picture io.ReadCloser, mimeType string, err error)
 	// CreateFolder makes a new folder, even if there is one with this name. An
 	// empty parentID means the top folder.
 	CreateFolder(ctx context.Context, name, parentID string) (File, error)

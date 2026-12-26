@@ -3,6 +3,7 @@
 package fakegoogle
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -52,16 +53,17 @@ type Google struct {
 	oldestCursor int
 	cut          bool
 
-	codes       map[string]signIn
-	signedOut   bool
-	accept      int  // how much of the next piece arrives before the connection drops; -1 is normal
-	late        bool // the next piece arrives after the next question about it
-	dropRename  bool
-	dropCreate  bool
-	loseFolders bool
-	corrupt     bool // changes the next byte that arrives
-	expired     bool // the access token
-	refreshes   int
+	codes         map[string]signIn
+	signedOut     bool
+	accept        int  // how much of the next piece arrives before the connection drops; -1 is normal
+	late          bool // the next piece arrives after the next question about it
+	dropRename    bool
+	dropCreate    bool
+	loseFolders   bool
+	thumbnailLink string
+	corrupt       bool // changes the next byte that arrives
+	expired       bool // the access token
+	refreshes     int
 }
 
 type file struct {
@@ -79,6 +81,7 @@ type metadata struct {
 	ModifiedTime   time.Time `json:"modifiedTime"`
 	SHA256Checksum string    `json:"sha256Checksum,omitempty"`
 	WebViewLink    string    `json:"webViewLink,omitempty"`
+	ThumbnailLink  string    `json:"thumbnailLink,omitempty"`
 }
 
 type listedFile struct {
@@ -113,6 +116,7 @@ func New() *Google {
 	g.mux.HandleFunc("GET /drive/v3/files", g.list)
 	g.mux.HandleFunc("GET /drive/v3/files/generateIds", g.generateIDs)
 	g.mux.HandleFunc("GET /drive/v3/files/{id}", g.download)
+	g.mux.HandleFunc("GET /thumbnails/{id}", g.thumbnail)
 	g.mux.HandleFunc("POST /drive/v3/files", g.create)
 	g.mux.HandleFunc("GET /drive/v3/changes/startPageToken", g.cursor)
 	g.mux.HandleFunc("GET /drive/v3/changes", g.listChanges)
@@ -159,6 +163,28 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // AddFile puts a file in the account as if it was already there.
 func (g *Google) AddFile(name string, content []byte) string {
 	return g.add(metadata{Name: name, MIMEType: "application/octet-stream"}, content)
+}
+
+// AddPicture stores a PNG picture, which has a thumbnail.
+func (g *Google) AddPicture(parent, name string, content []byte) string {
+	return g.add(metadata{Name: name, MIMEType: "image/png", Parents: parents(parent)}, content)
+}
+
+// SetThumbnailLink replaces the address of every thumbnail.
+func (g *Google) SetThumbnailLink(link string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.thumbnailLink = link
+}
+
+func (g *Google) thumbnail(w http.ResponseWriter, r *http.Request) {
+	f := g.find(r.PathValue("id"))
+	if f == nil {
+		writeError(w, http.StatusNotFound, "notFound")
+		return
+	}
+	w.Header().Set("Content-Type", f.meta.MIMEType)
+	_, _ = w.Write(f.content)
 }
 
 // AddFolder makes a folder. An empty parent means the top folder.
@@ -392,7 +418,11 @@ func (g *Google) download(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = w.Write(f.content)
 	default:
-		writeJSON(w, changedFile{f.meta, g.inTrash(f), true})
+		meta := f.meta
+		if strings.HasPrefix(meta.MIMEType, "image/") {
+			meta.ThumbnailLink = cmp.Or(g.thumbnailLink, "http://"+r.Host+"/thumbnails/"+meta.ID)
+		}
+		writeJSON(w, changedFile{meta, g.inTrash(f), true})
 	}
 }
 

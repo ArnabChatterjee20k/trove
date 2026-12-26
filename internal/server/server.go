@@ -53,6 +53,7 @@ func New(config Config) http.Handler {
 	private.HandleFunc("GET /api/accounts", s.listAccounts)
 	private.HandleFunc("DELETE /api/accounts/{id}", s.disconnect)
 	private.HandleFunc("GET /api/accounts/{account}/files/{file}/content", s.download)
+	private.HandleFunc("GET /api/accounts/{account}/files/{file}/thumbnail", s.thumbnail)
 	private.HandleFunc("PATCH /api/accounts/{account}/files/{file}", s.changeFile)
 	private.HandleFunc("DELETE /api/accounts/{account}/files/{file}", s.trashFile)
 	private.HandleFunc("POST /api/accounts/{account}/files/{file}/restore", s.restoreFile)

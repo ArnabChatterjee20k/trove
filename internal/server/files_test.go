@@ -194,3 +194,38 @@ func search(t *testing.T, handler http.Handler, cookie *http.Cookie, query strin
 	}
 	return strings.Join(got, "|"), body.More
 }
+
+func TestThumbnail(t *testing.T) {
+	google := fakegoogle.New()
+	photo := google.AddPicture("", "beach.png", []byte("picture"))
+	notes := google.AddFile("notes.txt", []byte("text"))
+	handler, cookie := connected(t, google)
+	get := func(id string) *http.Response {
+		return send(handler, "GET", "/api/accounts/account-1/files/"+id+"/thumbnail", "", cookie)
+	}
+	resp := get(photo)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || string(body) != "picture" || resp.Header.Get("Content-Type") != "image/png" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("got %q with %v, %v", body, resp.Header, err)
+	}
+	wantStatus(t, get(notes), http.StatusNotFound)
+	wantStatus(t, get("unknown"), http.StatusNotFound)
+	wantStatus(t, send(handler, "GET", "/api/accounts/account-1/files/"+photo+"/thumbnail", "", nil), http.StatusUnauthorized)
+}
+
+func TestThumbnailNeverSendsTheLoginElsewhere(t *testing.T) {
+	google := fakegoogle.New()
+	photo := google.AddPicture("", "beach.png", []byte("picture"))
+	handler, cookie := connected(t, google)
+	asked := false
+	stranger := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked = true
+		w.Header().Set("Content-Type", "image/png")
+	}))
+	defer stranger.Close()
+	google.SetThumbnailLink(stranger.URL + "/x.png")
+	wantStatus(t, send(handler, "GET", "/api/accounts/account-1/files/"+photo+"/thumbnail", "", cookie), http.StatusNotFound)
+	if asked {
+		t.Fatal("the Google login was sent to another server")
+	}
+}

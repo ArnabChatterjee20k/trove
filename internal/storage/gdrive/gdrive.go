@@ -319,6 +319,43 @@ func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, int64, erro
 	return resp.Body, resp.ContentLength, nil
 }
 
+// Thumbnail implements storage.Adapter.
+func (d *Drive) Thumbnail(ctx context.Context, id string) (io.ReadCloser, string, error) {
+	var f struct {
+		ThumbnailLink string `json:"thumbnailLink"`
+	}
+	err := d.getJSON(ctx, "/drive/v3/files/"+url.PathEscape(id), url.Values{"fields": {"thumbnailLink"}}, &f)
+	if err != nil {
+		return nil, "", err
+	}
+	if f.ThumbnailLink == "" {
+		return nil, "", storage.ErrNotFound
+	}
+	if !d.isGoogle(f.ThumbnailLink) {
+		return nil, "", errors.New("gdrive: thumbnail at an unexpected address")
+	}
+	resp, err := d.do(ctx, http.MethodGet, f.ThumbnailLink, nil, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer closeBody(resp)
+		return nil, "", apiError(resp)
+	}
+	return resp.Body, resp.Header.Get("Content-Type"), nil
+}
+
+// isGoogle guards the access token: it opens the whole account.
+func (d *Drive) isGoogle(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	return u.Scheme == "https" && (strings.HasSuffix(host, ".googleusercontent.com") || strings.HasSuffix(host, ".google.com")) ||
+		d.baseURL != DefaultBaseURL && u.Scheme+"://"+u.Host == d.baseURL // the fake one
+}
+
 // Trash implements storage.Adapter.
 func (d *Drive) Trash(ctx context.Context, id string) error {
 	resp, err := d.patch(ctx, id, nil, map[string]any{"trashed": true})
