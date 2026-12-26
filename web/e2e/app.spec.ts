@@ -46,6 +46,7 @@ test("see files as pictures, also after a reload", async ({ page }) => {
   await expect.poll(width).toBe(220);
   await page.reload();
   await expect.poll(width).toBe(220);
+  await expect(picture.locator("img")).toHaveAttribute("src", /\?v=2020-/);
   await page.getByRole("button", { name: "Show list" }).click();
   await expect(picture.locator("img")).toHaveCount(0);
 });

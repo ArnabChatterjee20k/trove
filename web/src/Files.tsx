@@ -284,7 +284,10 @@ export function Files({ path }: { path: string }) {
   );
 }
 
-/** A file's thumbnail, or its symbol when there is none. */
+/**
+ * A file's thumbnail, or its symbol when there is none. The time in the address
+ * stops the browser from showing the picture from before a change.
+ */
 function Picture({ file }: { file: File }) {
   const [missing, setMissing] = useState(!file.hasPicture);
   if (missing)
@@ -296,7 +299,7 @@ function Picture({ file }: { file: File }) {
   return (
     <img
       className="picture"
-      src={`/api/accounts/${encode(file.accountId)}/files/${encode(file.id)}/thumbnail`}
+      src={`/api/accounts/${encode(file.accountId)}/files/${encode(file.id)}/thumbnail?v=${encode(file.modified)}`}
       alt=""
       loading="lazy"
       onError={() => setMissing(true)}

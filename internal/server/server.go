@@ -25,6 +25,9 @@ type Config struct {
 	Google storage.Provider
 	// PublicURL is the only address Google may return to after a sign-in.
 	PublicURL *url.URL
+	// ThumbnailTime is how long one thumbnail may take. Stuck ones would use up
+	// the browser's connections.
+	ThumbnailTime time.Duration
 }
 
 type server struct {

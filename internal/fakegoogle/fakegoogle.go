@@ -61,6 +61,7 @@ type Google struct {
 	dropCreate    bool
 	loseFolders   bool
 	thumbnailLink string
+	stall         bool
 	corrupt       bool // changes the next byte that arrives
 	expired       bool // the access token
 	refreshes     int
@@ -170,6 +171,13 @@ func (g *Google) AddPicture(parent, name string, content []byte) string {
 	return g.add(metadata{Name: name, MIMEType: "image/png", Parents: parents(parent)}, content)
 }
 
+// StallThumbnails makes every thumbnail stop halfway without ending.
+func (g *Google) StallThumbnails() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.stall = true
+}
+
 // SetThumbnailLink replaces the address of every thumbnail.
 func (g *Google) SetThumbnailLink(link string) {
 	g.mu.Lock()
@@ -184,6 +192,14 @@ func (g *Google) thumbnail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", f.meta.MIMEType)
+	if g.stall {
+		_, _ = w.Write(f.content[:1])
+		_ = http.NewResponseController(w).Flush()
+		g.mu.Unlock()
+		defer g.mu.Lock()
+		<-r.Context().Done()
+		return
+	}
 	_, _ = w.Write(f.content)
 }
 

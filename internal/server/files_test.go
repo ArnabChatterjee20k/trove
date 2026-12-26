@@ -229,3 +229,16 @@ func TestThumbnailNeverSendsTheLoginElsewhere(t *testing.T) {
 		t.Fatal("the Google login was sent to another server")
 	}
 }
+
+func TestStuckThumbnailEnds(t *testing.T) {
+	google := fakegoogle.New()
+	photo := google.AddPicture("", "beach.png", []byte("picture"))
+	handler, cookie := connected(t, google)
+	google.StallThumbnails()
+	defer func() {
+		if recover() != http.ErrAbortHandler {
+			t.Fatal("half a picture looked complete")
+		}
+	}()
+	send(handler, "GET", "/api/accounts/account-1/files/"+photo+"/thumbnail", "", cookie)
+}

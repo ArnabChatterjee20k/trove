@@ -247,11 +247,13 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 
 // thumbnail passes a small picture through. Neither Trove nor the browser keeps it.
 func (s *server) thumbnail(w http.ResponseWriter, r *http.Request) {
-	adapter, err := s.adapterByID(r.Context(), r.PathValue("account"))
+	ctx, cancel := context.WithTimeout(r.Context(), s.ThumbnailTime)
+	defer cancel()
+	adapter, err := s.adapterByID(ctx, r.PathValue("account"))
 	var picture io.ReadCloser
 	var mimeType string
 	if err == nil {
-		picture, mimeType, err = adapter.Thumbnail(r.Context(), r.PathValue("file"))
+		picture, mimeType, err = adapter.Thumbnail(ctx, r.PathValue("file"))
 	}
 	if err != nil {
 		if !errors.Is(err, storage.ErrNotFound) && r.Context().Err() == nil {

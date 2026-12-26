@@ -13,6 +13,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,7 +52,16 @@ var _ storage.Adapter = (*Drive)(nil)
 
 // New connects to the Drive API at baseURL.
 func New(baseURL string, client *http.Client, token TokenSource) *Drive {
-	return &Drive{baseURL: baseURL, client: client, token: token, Wait: wait}
+	d := &Drive{baseURL: baseURL, token: token, Wait: wait}
+	guarded := *client
+	guarded.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) == 10 || !d.isGoogle(r.URL) {
+			return errors.New("redirected to an unexpected address")
+		}
+		return nil
+	}
+	d.client = &guarded
+	return d
 }
 
 // PieceSize implements storage.Adapter.
@@ -331,7 +341,7 @@ func (d *Drive) Thumbnail(ctx context.Context, id string) (io.ReadCloser, string
 	if f.ThumbnailLink == "" {
 		return nil, "", storage.ErrNotFound
 	}
-	if !d.isGoogle(f.ThumbnailLink) {
+	if link, err := url.Parse(f.ThumbnailLink); err != nil || !d.isGoogle(link) {
 		return nil, "", errors.New("gdrive: thumbnail at an unexpected address")
 	}
 	resp, err := d.do(ctx, http.MethodGet, f.ThumbnailLink, nil, nil)
@@ -345,14 +355,11 @@ func (d *Drive) Thumbnail(ctx context.Context, id string) (io.ReadCloser, string
 	return resp.Body, resp.Header.Get("Content-Type"), nil
 }
 
+var googleHost = regexp.MustCompile(`^([a-z0-9-]+\.)+(googleapis|googleusercontent|google)\.com$`)
+
 // isGoogle guards the access token: it opens the whole account.
-func (d *Drive) isGoogle(address string) bool {
-	u, err := url.Parse(address)
-	if err != nil {
-		return false
-	}
-	host := u.Hostname()
-	return u.Scheme == "https" && (strings.HasSuffix(host, ".googleusercontent.com") || strings.HasSuffix(host, ".google.com")) ||
+func (d *Drive) isGoogle(u *url.URL) bool {
+	return u.Scheme == "https" && googleHost.MatchString(u.Host) ||
 		d.baseURL != DefaultBaseURL && u.Scheme+"://"+u.Host == d.baseURL // the fake one
 }
 
