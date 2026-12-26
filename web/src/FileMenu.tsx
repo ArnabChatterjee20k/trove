@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, errorText } from "./api";
+import { api, errorText, fileAddress } from "./api";
 import type { File } from "./Files";
 
 /** Changes a file on the server. "file" only needs to say which one. */
@@ -76,6 +76,11 @@ export function FileMenu({
         >
           Rename
         </button>
+        {!file.isFolder && !file.webUrl && (
+          <a className="button" href={`${fileAddress(file)}/content`} download>
+            Download
+          </a>
+        )}
         <button type="button" disabled={busy} onClick={onMove}>
           Move to another folder
         </button>

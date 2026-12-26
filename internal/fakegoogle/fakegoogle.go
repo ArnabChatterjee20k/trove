@@ -3,6 +3,7 @@
 package fakegoogle
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -164,6 +165,11 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // AddFile puts a file in the account as if it was already there.
 func (g *Google) AddFile(name string, content []byte) string {
 	return g.add(metadata{Name: name, MIMEType: "application/octet-stream"}, content)
+}
+
+// AddTyped stores a file of a given type in a folder.
+func (g *Google) AddTyped(parent, name, mimeType string, content []byte) string {
+	return g.add(metadata{Name: name, MIMEType: mimeType, Parents: parents(parent)}, content)
 }
 
 // AddPicture stores a PNG picture, which has a thumbnail.
@@ -432,7 +438,8 @@ func (g *Google) download(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(f.content[:len(f.content)/2])
 			panic(http.ErrAbortHandler)
 		}
-		_, _ = w.Write(f.content)
+		w.Header().Del("Content-Length")
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(f.content))
 	default:
 		meta := f.meta
 		if strings.HasPrefix(meta.MIMEType, "image/") {

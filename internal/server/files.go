@@ -28,15 +28,17 @@ type fileJSON struct {
 	Modified  time.Time `json:"modified"`
 	WebURL    string    `json:"webUrl,omitempty"`
 	// HasPicture says that a thumbnail is likely; Google makes them with a delay.
-	HasPicture bool   `json:"hasPicture,omitempty"`
-	Location   string `json:"location,omitempty"` // only for search results
+	HasPicture bool `json:"hasPicture,omitempty"`
+	// Preview is how the browser can show it: image, video, audio or page.
+	Preview  string `json:"preview,omitempty"`
+	Location string `json:"location,omitempty"` // only for search results
 }
 
 func toFileJSON(accountID string, f storage.File) fileJSON {
 	return fileJSON{
 		AccountID: accountID, ID: f.ID, Name: f.Name, IsFolder: f.IsFolder,
 		Size: f.Size, Modified: f.Modified, WebURL: f.WebURL,
-		HasPicture: hasPicture(f),
+		HasPicture: hasPicture(f), Preview: previews[f.MIMEType].kind,
 	}
 }
 
@@ -219,15 +221,8 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		content, size, err = s.open(r.Context(), accountID, fileID)
 	}
-	switch {
-	case errors.Is(err, storage.ErrNotFound):
-		writeError(w, http.StatusNotFound, "This file is gone. It may have been deleted.")
-		return
-	case errors.Is(err, storage.ErrUnauthorized):
-		writeError(w, http.StatusConflict, "Google signed this account out. Connect it again on the Accounts page.")
-		return
-	case err != nil:
-		internalError(w, "download", err)
+	if err != nil {
+		openError(w, err)
 		return
 	}
 	defer func() { _ = content.Close() }()
@@ -239,8 +234,25 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	passOn(r.Context(), w, content, size)
+}
+
+func openError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		writeError(w, http.StatusNotFound, "This file is gone. It may have been deleted.")
+	case errors.Is(err, storage.ErrUnauthorized):
+		writeError(w, http.StatusConflict, "Google signed this account out. Connect it again on the Accounts page.")
+	default:
+		internalError(w, "open file", err)
+	}
+}
+
+func passOn(ctx context.Context, w io.Writer, content io.Reader, size int64) {
 	if n, err := io.Copy(w, content); err != nil {
-		log.Printf("download stopped after %d of %d bytes: %v", n, size, err)
+		if ctx.Err() == nil { // otherwise the browser had enough, as when skipping in a video
+			log.Printf("download stopped after %d of %d bytes: %v", n, size, err)
+		}
 		panic(http.ErrAbortHandler) // breaks the connection, so the browser reports a failed download
 	}
 }

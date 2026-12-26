@@ -51,6 +51,46 @@ test("see files as pictures, also after a reload", async ({ page }) => {
   await expect(picture.locator("img")).toHaveCount(0);
 });
 
+test("look at a picture and a text file", async ({ page }) => {
+  await login(page);
+  const [tab] = await Promise.all([
+    page.waitForEvent("popup"),
+    page.getByRole("link", { name: "recipe.txt" }).click(),
+  ]);
+  await expect(tab.getByText("bread and jam")).toBeVisible();
+  await tab.close();
+
+  await page.getByRole("link", { name: "Trip to Goa" }).click();
+  await page.getByRole("link", { name: "beach 1.png" }).click();
+  const viewer = page.getByRole("dialog", { name: "beach 1.png" });
+  await expect
+    .poll(() =>
+      viewer.locator("img").evaluate((i: HTMLImageElement) => i.naturalWidth),
+    )
+    .toBe(220);
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    viewer.getByRole("link", { name: "Download" }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("beach 1.png");
+  await viewer.getByRole("button", { name: "Close" }).click();
+  await expect(viewer).toBeHidden();
+});
+
+test("closing a picture stops loading it", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Trip to Goa" }).click();
+  await page.route("**/preview?*", () => {}); // never answers
+  await Promise.all([
+    page.waitForRequest("**/preview?*"),
+    page.getByRole("link", { name: "beach 1.png" }).click(),
+  ]);
+  await Promise.all([
+    page.waitForEvent("requestfailed", { timeout: 5000 }),
+    page.getByRole("dialog").getByRole("button", { name: "Close" }).click(),
+  ]);
+});
+
 test("browse folders and download a file", async ({ page }) => {
   await login(page);
   await expect(page.getByRole("link", { name: "Budget" })).toHaveAttribute(
@@ -89,9 +129,12 @@ test("upload a file of several pieces while browsing", async ({ page }) => {
   await expect(list.getByText("Uploaded", { exact: true })).toHaveCount(2);
 
   await page.getByRole("link", { name: "All files" }).click();
+  await page.getByRole("link", { name: "beach.mp4" }).click();
+  const viewer = page.getByRole("dialog", { name: "beach.mp4" });
+  await expect(viewer.getByRole("alert")).toBeVisible(); // it is no real video
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    page.getByRole("link", { name: "beach.mp4" }).click(),
+    viewer.getByRole("link", { name: "Download" }).click(),
   ]);
   expect(content.equals(await readFile(await download.path()))).toBe(true);
 });

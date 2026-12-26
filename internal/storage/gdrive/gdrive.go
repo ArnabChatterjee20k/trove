@@ -329,6 +329,28 @@ func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, int64, erro
 	return resp.Body, resp.ContentLength, nil
 }
 
+// OpenPart implements storage.Adapter.
+func (d *Drive) OpenPart(ctx context.Context, id string, offset, length int64) (io.ReadCloser, int64, error) {
+	part := fmt.Sprintf("bytes=%d-", offset)
+	if length >= 0 {
+		part += strconv.FormatInt(offset+length-1, 10)
+	}
+	resp, err := d.getWith(ctx, "/drive/v3/files/"+url.PathEscape(id)+"?alt=media", http.Header{"Range": {part}})
+	if isStatus(err, http.StatusRequestedRangeNotSatisfiable) {
+		return nil, 0, storage.ErrBadPart
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	var start, end, total int64
+	_, err = fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/%d", &start, &end, &total)
+	if err != nil || resp.StatusCode != http.StatusPartialContent || start != offset {
+		closeBody(resp)
+		return nil, 0, errors.New("gdrive: got a different part than asked for")
+	}
+	return resp.Body, total, nil
+}
+
 // Thumbnail implements storage.Adapter.
 func (d *Drive) Thumbnail(ctx context.Context, id string) (io.ReadCloser, string, error) {
 	var f struct {
@@ -508,12 +530,16 @@ func (d *Drive) getJSON(ctx context.Context, path string, query url.Values, into
 
 // get reads from Drive, trying again when Google is busy or has a fault.
 func (d *Drive) get(ctx context.Context, path string) (*http.Response, error) {
+	return d.getWith(ctx, path, nil)
+}
+
+func (d *Drive) getWith(ctx context.Context, path string, header http.Header) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
-		resp, err := d.do(ctx, http.MethodGet, d.baseURL+path, nil, nil)
+		resp, err := d.do(ctx, http.MethodGet, d.baseURL+path, nil, header)
 		if err != nil {
 			return nil, err
 		}
-		if resp.StatusCode == http.StatusOK {
+		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
 			return resp, nil
 		}
 		err = apiError(resp)

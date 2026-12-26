@@ -17,6 +17,7 @@ var (
 	ErrFull           = errors.New("storage: account is full")
 	ErrCursorExpired  = errors.New("storage: cursor expired, list everything again")
 	ErrSessionExpired = errors.New("storage: upload session expired, start again")
+	ErrBadPart        = errors.New("storage: the file is shorter than that")
 	ErrBadPiece       = errors.New("storage: piece has the wrong size or position")
 )
 
@@ -36,6 +37,10 @@ type Adapter interface {
 	// Open streams a file's content. The caller closes it. The size is what
 	// will be sent now, or -1 when unknown; reading fails if less arrives.
 	Open(ctx context.Context, id string) (content io.ReadCloser, size int64, err error)
+	// OpenPart is Open for the bytes from offset on, at most length of them; a
+	// negative length means all. It is ErrBadPart when the file ends before
+	// offset. total is the full size now.
+	OpenPart(ctx context.Context, id string, offset, length int64) (content io.ReadCloser, total int64, err error)
 	// Thumbnail streams a small picture of a file. The caller closes it. It is
 	// ErrNotFound when the file has none.
 	Thumbnail(ctx context.Context, id string) (picture io.ReadCloser, mimeType string, err error)

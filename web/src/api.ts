@@ -33,3 +33,8 @@ export async function api(path: string, init?: RequestInit): Promise<Response> {
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+/** Where the server has one file. */
+export function fileAddress(file: { accountId: string; id: string }): string {
+  return `/api/accounts/${encodeURIComponent(file.accountId)}/files/${encodeURIComponent(file.id)}`;
+}
