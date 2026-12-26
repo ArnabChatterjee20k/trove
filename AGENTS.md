@@ -1,10 +1,10 @@
 # AGENTS.md
-What this is: Memorylane shows up to 3 of the owner's Google Drive accounts as one drive in the browser. Personal use, Docker, Go server, React app.
+What this is: Trove shows up to 3 of the owner's Google Drive accounts as one drive in the browser. Personal use, Docker, Go server, React app.
 
 Commands: `make setup` once, `make check-fast` while working, `make check` before pushing.
 
 Layout:
-- `cmd/memorylane`: starts the server
+- `cmd/trove`: starts the server
 - `internal/server`: API under `/api`, serves the web app
 - `internal/storage`: the `Adapter` interface; `storagetest` is the test suite every adapter must pass
 - `internal/storage/gdrive`: Google Drive adapter, our own HTTP client

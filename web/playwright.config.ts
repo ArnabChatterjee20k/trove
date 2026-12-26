@@ -8,7 +8,7 @@ export default defineConfig({
   reporter: "line",
   use: { baseURL: address, timezoneId: "UTC", locale: "en-GB" },
   webServer: {
-    command: "../bin/memorylane",
+    command: "../bin/trove",
     env: { LISTEN: "127.0.0.1:18080" },
     url: `${address}/api/health`,
   },

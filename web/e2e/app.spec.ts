@@ -6,7 +6,7 @@ test("the app opens and talks to its server", async ({ page }) => {
     if (message.type() === "error") problems.push(message.text());
   });
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Memorylane" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Trove" })).toBeVisible();
   await expect(page.getByRole("status")).toContainText("server is running");
   expect(problems).toEqual([]);
 });

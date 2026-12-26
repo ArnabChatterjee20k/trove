@@ -13,9 +13,9 @@ COPY cmd cmd
 COPY internal internal
 COPY web/web.go web/web.go
 COPY --from=web /app/web/dist web/dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /memorylane ./cmd/memorylane
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /trove ./cmd/trove
 
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=server /memorylane /memorylane
+COPY --from=server /trove /trove
 EXPOSE 8080
-ENTRYPOINT ["/memorylane"]
+ENTRYPOINT ["/trove"]

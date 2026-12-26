@@ -1,8 +1,8 @@
-# Plan: Memorylane
+# Plan: Trove
 Goal: I manage up to 3 of my own Google Drive accounts as one drive, from the browser, without switching accounts.
 
 First usable version (milestones 1 to 3):
-1. Log in to Memorylane and connect up to 3 Google accounts
+1. Log in to Trove and connect up to 3 Google accounts
 2. See one combined file list, search it, and see free space per account
 3. Upload files or a whole folder, with progress and resume; unchanged files are skipped
 4. Download files
@@ -22,7 +22,7 @@ Design:
 - Each file is stored whole in one account. Uploads go to the account I choose, or to one with enough free space.
 - Every file keeps ID, size, modified time and checksum. Google Docs/Sheets/Slides have no checksum and need exporting to download.
 - Unchanged means same path, size and modified time; the checksum is verified after every upload.
-- Memorylane only moves files to trash. It never deletes permanently.
+- Trove only moves files to trash. It never deletes permanently.
 - Thumbnails come from Google when visible; nothing is saved.
 - Tests use a fake Google API. No real accounts in CI.
 

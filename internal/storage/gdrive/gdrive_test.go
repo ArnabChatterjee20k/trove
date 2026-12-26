@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"memorylane/internal/fakegoogle"
-	"memorylane/internal/storage"
-	"memorylane/internal/storage/gdrive"
-	"memorylane/internal/storage/storagetest"
+	"trove/internal/fakegoogle"
+	"trove/internal/storage"
+	"trove/internal/storage/gdrive"
+	"trove/internal/storage/storagetest"
 )
 
 func connect(t *testing.T, token string) (*gdrive.Drive, *fakegoogle.Google) {

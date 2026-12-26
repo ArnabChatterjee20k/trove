@@ -1,4 +1,4 @@
-module memorylane
+module trove
 
 go 1.27.5
 

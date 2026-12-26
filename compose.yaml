@@ -1,5 +1,7 @@
+name: trove
+
 services:
-  memorylane:
+  trove:
     build: .
     ports:
       - "8080:8080"

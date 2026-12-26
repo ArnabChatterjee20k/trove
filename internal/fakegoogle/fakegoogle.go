@@ -1,5 +1,5 @@
 // Package fakegoogle imitates the parts of the Google Drive API that
-// Memorylane uses, in memory, so tests never need a real account.
+// Trove uses, in memory, so tests never need a real account.
 package fakegoogle
 
 import (

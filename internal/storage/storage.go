@@ -1,4 +1,4 @@
-// Package storage defines what Memorylane needs from a place that keeps files.
+// Package storage defines what Trove needs from a place that keeps files.
 // Google Drive is the first adapter; others plug in by implementing Adapter.
 package storage
 

@@ -56,7 +56,7 @@ step web-test web test
 finish
 step web-build web build
 finish
-step go-build env CGO_ENABLED=0 go build -trimpath -o bin/memorylane ./cmd/memorylane
+step go-build env CGO_ENABLED=0 go build -trimpath -o bin/trove ./cmd/trove
 finish
 step e2e web e2e
 finish

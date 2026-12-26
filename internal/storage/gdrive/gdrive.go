@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"memorylane/internal/storage"
+	"trove/internal/storage"
 )
 
 const (

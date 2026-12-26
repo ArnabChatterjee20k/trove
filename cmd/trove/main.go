@@ -1,4 +1,4 @@
-// Memorylane shows several Google Drive accounts as one drive.
+// Trove shows several Google Drive accounts as one drive.
 package main
 
 import (
@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"memorylane/internal/server"
-	"memorylane/web"
+	"trove/internal/server"
+	"trove/web"
 )
 
 func main() {
@@ -38,7 +38,7 @@ func run() error {
 	}
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
-	log.Printf("Memorylane is listening on %s", srv.Addr)
+	log.Printf("Trove is listening on %s", srv.Addr)
 
 	select {
 	case err := <-failed:

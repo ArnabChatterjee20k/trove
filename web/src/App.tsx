@@ -23,7 +23,7 @@ export function App() {
 
   return (
     <main>
-      <h1>Memorylane</h1>
+      <h1>Trove</h1>
       <p role="status">{messages[server]}</p>
     </main>
   );

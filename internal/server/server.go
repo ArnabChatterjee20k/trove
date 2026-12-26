@@ -1,4 +1,4 @@
-// Package server is Memorylane's web server: the API and the web app.
+// Package server is Trove's web server: the API and the web app.
 package server
 
 import (

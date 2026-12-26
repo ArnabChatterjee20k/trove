@@ -6,7 +6,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"memorylane/internal/server"
+	"trove/internal/server"
 )
 
 func TestRoutes(t *testing.T) {

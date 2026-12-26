@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"memorylane/internal/storage"
+	"trove/internal/storage"
 )
 
 // Run checks an adapter connected to an empty account.
