@@ -21,7 +21,7 @@ interface Progress {
   id: string;
   received: number;
   done: boolean;
-  unchanged?: boolean;
+  unchanged?: boolean | undefined;
   pieceSize?: number;
 }
 
@@ -77,6 +77,8 @@ export class Uploads {
   }
 
   clearFinished() {
+    for (const upload of this.#uploads)
+      if (!isActive(upload)) this.#work.delete(upload.id);
     this.#set(this.#uploads.filter(isActive));
   }
 
@@ -143,6 +145,7 @@ async function send(
   report: (change: Pick<Upload, "state"> & { sent?: number }) => void,
 ): Promise<Progress> {
   let failures = 0;
+  let sentAll = false;
 
   /** Counts a failure and waits, or gives up. */
   async function pause(error: unknown) {
@@ -177,15 +180,17 @@ async function send(
       let progress = upload;
       while (!progress.done) {
         const offset = progress.received;
+        const end = Math.min(offset + pieceSize, file.size);
         report({ state: "sending", sent: offset });
         try {
+          const body = await read(file, offset, end);
+          sentAll ||= end === file.size;
           progress = await call(`/uploads/${id}?offset=${offset}`, {
             method: "PUT",
-            body: file.slice(offset, offset + pieceSize),
+            body,
             signal,
           });
-          if (progress.received > offset) failures = 0;
-          else if (!progress.done)
+          if (progress.received === offset && !progress.done)
             throw new ApiError(503, "Google isn't accepting this file.");
         } catch (error) {
           await pause(error);
@@ -198,8 +203,11 @@ async function send(
             },
           );
         }
+        if (progress.received > offset) failures = 0;
       }
-      return progress;
+      // The server forgets a finished upload. If its last answer was lost, the
+      // file is found "unchanged", but it is this upload that put it there.
+      return { ...progress, unchanged: progress.unchanged && !sentAll };
     } catch (error) {
       if (signal.aborted && upload?.id)
         api(`/uploads/${upload.id}`, { method: "DELETE" }).catch(() => {});
@@ -210,7 +218,24 @@ async function send(
 }
 
 async function call(path: string, init: RequestInit): Promise<Progress> {
-  return (await api(path, init)).json();
+  const response = await api(path, init);
+  try {
+    return await response.json();
+  } catch (cause) {
+    if (init.signal?.aborted) throw cause;
+    throw new ApiError(0, "The connection to the server was lost.");
+  }
+}
+
+async function read(file: File, start: number, end: number) {
+  try {
+    return await file.slice(start, end).arrayBuffer();
+  } catch {
+    throw new ApiError(
+      400,
+      "This file can't be read any more. Choose it again.",
+    );
+  }
 }
 
 function sleep(milliseconds: number, signal: AbortSignal): Promise<void> {

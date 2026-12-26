@@ -9,7 +9,15 @@ class Server {
   starts = 0;
   deleted = 0;
   /** What to do with the next requests; "ok" when empty. */
-  faults: ("ok" | "busy" | "lost answer" | "offline" | "gone" | "full")[] = [];
+  faults: (
+    | "ok"
+    | "busy"
+    | "lost answer"
+    | "cut answer"
+    | "offline"
+    | "gone"
+    | "full"
+  )[] = [];
 
   fetch = async (path: string, init: RequestInit = {}) => {
     init.signal?.throwIfAborted();
@@ -28,11 +36,22 @@ class Server {
     if (init.method === "POST") {
       this.starts++;
       this.size = JSON.parse(String(init.body)).size;
+      if (this.finished)
+        return answer(200, {
+          received: this.size,
+          done: true,
+          unchanged: true,
+        });
     }
+    // The real server forgets an upload once it is finished.
+    if (init.method !== "POST" && this.finished)
+      return answer(410, { error: "Start again." });
     if (init.method === "PUT") {
       expect(path).toBe(`/api/uploads/u?offset=${this.stored.length}`);
-      this.stored += await read(init.body as Blob);
+      this.stored += new TextDecoder().decode(init.body as ArrayBuffer);
+      this.finished = this.stored.length === this.size;
       if (fault === "lost answer") throw new TypeError("network");
+      if (fault === "cut answer") return new Response('{"id": "u", "rec');
     }
     return answer(200, {
       id: "u",
@@ -42,19 +61,12 @@ class Server {
     });
   };
 
+  finished = false;
   private size = 0;
 }
 
 function answer(status: number, body: object) {
   return new Response(JSON.stringify(body), { status });
-}
-
-function read(blob: Blob): Promise<string> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.readAsText(blob);
-  });
 }
 
 let server: Server;
@@ -88,6 +100,8 @@ test.each([
   ["nothing goes wrong", []],
   ["the server is busy", ["busy", "ok", "busy", "busy", "busy"]],
   ["answers get lost", ["ok", "lost answer", "ok", "lost answer"]],
+  ["the last answer gets lost", ["ok", "ok", "ok", "lost answer"]],
+  ["an answer is cut off", ["ok", "cut answer"]],
   ["the network is gone for a while", ["ok", "offline", "offline", "offline"]],
   ["the upload has to start again", ["ok", "ok", "gone"]],
 ] as const)("arrives whole when %s", async (_, faults) => {
@@ -127,4 +141,27 @@ test("cancelling tells the server", async () => {
   await vi.waitFor(() => expect(server.deleted).toBe(1));
   expect(uploads.list()).toEqual([]);
   expect(server.stored).toBe("");
+});
+
+test("many lost answers are fine while pieces arrive", async () => {
+  server.faults = ["ok", ...Array(15).fill(["lost answer", "ok"]).flat()];
+  add("x".repeat(15 * pieceSize));
+  await until("done");
+});
+
+test("a file that was there before is not called uploaded", async () => {
+  server.finished = true;
+  add("0123");
+  await until("unchanged");
+});
+
+test("says so when the file can't be read any more", async () => {
+  const file = new File(["0123"], "a.txt");
+  file.slice = () =>
+    ({
+      arrayBuffer: () => Promise.reject(new DOMException("changed")),
+    }) as never;
+  uploads.add([file], { accountId: "", folderId: "" });
+  await until("failed");
+  expect(uploads.list()[0]?.problem).toContain("Choose it again");
 });

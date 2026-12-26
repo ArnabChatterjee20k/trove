@@ -78,3 +78,22 @@ test("upload a file of several pieces while browsing", async ({ page }) => {
   ]);
   expect(content.equals(await readFile(await download.path()))).toBe(true);
 });
+
+test("a file is listed even if the last answer was lost", async ({ page }) => {
+  await login(page);
+  await page.route(
+    "**/api/uploads/*",
+    async (route) => {
+      await route.fetch();
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await page.getByLabel("Upload files").setInputFiles({
+    name: "lost.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("not lost"),
+  });
+  await expect(page.getByText("Uploaded")).toBeVisible();
+  await expect(page.getByRole("link", { name: "lost.txt" })).toBeVisible();
+});

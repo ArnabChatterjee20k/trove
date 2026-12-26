@@ -57,13 +57,22 @@ export function UploadList() {
               </>
             )}
             {upload.state === "failed" && (
-              <button
-                type="button"
-                aria-label={`Try ${upload.name} again`}
-                onClick={() => uploads.retry(upload.id)}
-              >
-                Try again
-              </button>
+              <div>
+                <button
+                  type="button"
+                  aria-label={`Try ${upload.name} again`}
+                  onClick={() => uploads.retry(upload.id)}
+                >
+                  Try again
+                </button>{" "}
+                <button
+                  type="button"
+                  aria-label={`Remove ${upload.name}`}
+                  onClick={() => uploads.cancel(upload.id)}
+                >
+                  Remove
+                </button>
+              </div>
             )}
           </li>
         ))}

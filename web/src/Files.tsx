@@ -36,7 +36,9 @@ export function Files({ path }: { path: string }) {
   const [folderProblem, setFolderProblem] = useState("");
   const [synced, setSynced] = useState(false);
   const [chosen, setChosen] = useState("");
-  const uploaded = useUploads().filter(({ state }) => state === "done").length;
+  const uploaded = useUploads().filter(
+    ({ state }) => state === "done" || state === "unchanged",
+  ).length;
 
   useEffect(() => {
     api("/accounts")
