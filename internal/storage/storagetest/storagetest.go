@@ -42,6 +42,26 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 		}
 	})
 
+	t.Run("the current version", func(t *testing.T) {
+		a := connect(t)
+		id := upload(t, a, "notes.txt", []byte("text")).ID
+		versions, err := a.Versions(t.Context(), id)
+		if err != nil || len(versions) != 1 || versions[0].Size != 4 || !versions[0].Kept {
+			t.Fatalf("versions = %+v, %v", versions, err)
+		}
+		r, _, err := a.OpenVersion(t.Context(), id, versions[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Close() }()
+		if got, err := io.ReadAll(r); err != nil || string(got) != "text" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+		if _, err := a.Versions(t.Context(), "unknown"); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("versions of nothing: %v", err)
+		}
+	})
+
 	t.Run("part of a file", func(t *testing.T) {
 		a := connect(t)
 		id := upload(t, a, "video.mp4", []byte("0123456789")).ID

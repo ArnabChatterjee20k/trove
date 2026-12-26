@@ -42,6 +42,11 @@ type Adapter interface {
 	// negative length means all. It is ErrBadPart when the file ends before
 	// offset. total is the full size now.
 	OpenPart(ctx context.Context, id string, offset, length int64) (content io.ReadCloser, total int64, err error)
+	// Versions lists the contents a file has had that still exist, newest first.
+	// The first is the current one.
+	Versions(ctx context.Context, id string) ([]Version, error)
+	// OpenVersion is Open for one of the Versions.
+	OpenVersion(ctx context.Context, id, version string) (content io.ReadCloser, size int64, err error)
 	// Thumbnail streams a small picture of a file. The caller closes it. It is
 	// ErrNotFound when the file has none.
 	Thumbnail(ctx context.Context, id string) (picture io.ReadCloser, mimeType string, err error)
@@ -113,6 +118,15 @@ type File struct {
 	// WebURL is set for documents that only exist online. They can't be
 	// downloaded as they are, only opened there.
 	WebURL string
+}
+
+// Version is one content of a file.
+type Version struct {
+	ID       string
+	Modified time.Time
+	Size     int64
+	// Kept says that the storage won't delete this version by itself.
+	Kept bool
 }
 
 // Page is one part of a file list.

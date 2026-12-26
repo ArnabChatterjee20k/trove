@@ -227,10 +227,14 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = content.Close() }()
 
+	sendDownload(w, r, file.Name, content, size)
+}
+
+func sendDownload(w http.ResponseWriter, r *http.Request, name string, content io.Reader, size int64) {
 	// Always a download with a neutral type, so a stored web page can't run here.
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Name}))
-	if size >= 0 { // not file.Size, which can be older than the content
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	if size >= 0 { // not the listed size, which can be older than the content
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	}
 	w.Header().Set("Cache-Control", "no-store")

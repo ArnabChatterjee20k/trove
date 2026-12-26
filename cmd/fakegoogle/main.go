@@ -20,7 +20,8 @@ func main() {
 	second.AddFile("tax 2025.pdf", []byte("numbers\n"))
 	trip := first.AddFolder("Trip to Goa", "")
 	first.AddFileIn(trip, "packing list.txt", []byte("sunscreen and a hat\n"))
-	first.AddFile("notes.txt", []byte("remember the milk\n"))
+	notes := first.AddFile("notes.txt", []byte("remember the bread\n"))
+	first.Replace(notes, []byte("remember the milk\n"))
 	for i := range 6 {
 		first.AddPicture(trip, fmt.Sprintf("beach %d.png", i+1), picture(uint8(i*40)))
 	}
