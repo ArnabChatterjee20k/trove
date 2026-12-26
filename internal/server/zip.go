@@ -94,7 +94,7 @@ func (s *server) zipEntries(ctx context.Context, accountID, folderID string) ([]
 	return entries, nil
 }
 
-var windowsDevice = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
+var windowsDevice = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9]) *(\.|$)`)
 
 // freeName makes a name safe to unpack on every system, and different from the
 // others in its folder. Drive allows slashes, very long names and the same name
@@ -107,17 +107,17 @@ func freeName(name string, taken map[string]int) string {
 		return r
 	}, name)
 	name = strings.TrimRight(name, ". ") // Windows drops these; it also covers ".."
-	if name == "" || windowsDevice.MatchString(name) {
-		name = "_" + name
-	}
-	const longest = 200 // bytes; systems allow 255
-	stem, extension := name, path.Ext(name)
+	const longest = 200                  // bytes; systems allow 255
+	extension := path.Ext(name)
 	if extension == name || len(extension) > 20 {
 		extension = ""
 	}
-	stem = strings.TrimSuffix(stem, extension)
+	stem := strings.TrimSuffix(name, extension)
 	if len(stem) > longest {
 		stem = strings.TrimRight(strings.ToValidUTF8(stem[:longest], ""), ". ")
+	}
+	if stem == "" || windowsDevice.MatchString(stem+extension) {
+		stem = "_" + stem
 	}
 	name = stem + extension
 	key := store.SimpleName(name)

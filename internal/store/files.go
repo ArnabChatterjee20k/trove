@@ -169,12 +169,21 @@ func (s *Store) UpdateFile(ctx context.Context, accountID string, f storage.File
 	})
 }
 
+// tree is a file or folder ?2 of account ?1 with everything in it. CROSS JOIN
+// makes SQLite start with the folder. Otherwise it reads the account's whole
+// list again for every file, which takes minutes in a big account.
+const (
+	tree = `WITH RECURSIVE tree (id) AS (
+		VALUES (?2)
+		UNION SELECT files.id FROM tree CROSS JOIN files ON files.account_id = ?1 AND files.parent_id = tree.id
+	) `
+	removeTree  = tree + "DELETE FROM files WHERE account_id = ?1 AND id IN (SELECT id FROM tree)"
+	whereInTree = "WHERE account_id = ?1 AND parent_id IN (" + tree + "SELECT id FROM tree)"
+)
+
 // RemoveTree takes a file off the list, or a folder with everything in it.
 func (s *Store) RemoveTree(ctx context.Context, accountID, id string) error {
-	_, err := s.db.ExecContext(ctx, `WITH RECURSIVE tree (id) AS (
-			VALUES (?2)
-			UNION SELECT files.id FROM files JOIN tree ON files.account_id = ?1 AND files.parent_id = tree.id
-		) DELETE FROM files WHERE account_id = ?1 AND id IN (SELECT id FROM tree)`, accountID, id)
+	_, err := s.db.ExecContext(ctx, removeTree, accountID, id)
 	return err
 }
 
@@ -198,11 +207,7 @@ func (s *Store) findFiles(ctx context.Context, where string, args ...any) ([]Sto
 // Tree returns everything in a folder and its subfolders, as it is at one
 // moment. Reading folder by folder can miss a file that is moved meanwhile.
 func (s *Store) Tree(ctx context.Context, accountID, folderID string) ([]StoredFile, error) {
-	return s.findFiles(ctx, `WHERE account_id = ?1 AND parent_id IN (
-		WITH RECURSIVE tree (id) AS (
-			VALUES (?2)
-			UNION SELECT files.id FROM files JOIN tree ON files.account_id = ?1 AND files.parent_id = tree.id
-		) SELECT id FROM tree)`, accountID, folderID)
+	return s.findFiles(ctx, whereInTree, accountID, folderID)
 }
 
 // SimpleName is the same for names that differ only in upper and lower case, or

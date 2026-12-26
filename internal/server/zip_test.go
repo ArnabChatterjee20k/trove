@@ -114,7 +114,7 @@ func TestNamesInAZip(t *testing.T) {
 	google := fakegoogle.New()
 	trip := google.AddFolder("Trip", "")
 	long := strings.Repeat("\u0939", 100)
-	for _, name := range []string{"caf\u00e9.txt", "cafe\u0301.txt", "CON", "aux.txt", long + ".jpg", long + "x.jpg", ".env", ".env", "a.txt", "a.txt", "a.txt", "a (2).txt"} {
+	for _, name := range []string{"caf\u00e9.txt", "cafe\u0301.txt", "CON", "aux.txt", long + ".jpg", long + "x.jpg", strings.Repeat(".", 210) + ".averyveryverylongextension", "aux" + strings.Repeat(" ", 200) + "._", ".env", ".env", "a.txt", "a.txt", "a.txt", "a (2).txt"} {
 		google.AddFileIn(trip, name, []byte("x"))
 	}
 	google.AddFolder("A.txt", trip)
@@ -137,12 +137,12 @@ func TestNamesInAZip(t *testing.T) {
 		}
 		seen[name] = true
 	}
-	for _, name := range []string{"_con", "a.txt", "a (2).txt", "a (3).txt", ".env", ".env (2)", "not included.txt"} {
+	for _, name := range []string{"_", "_aux._", "_con", "a.txt", "a (2).txt", "a (3).txt", ".env", ".env (2)", "not included.txt"} {
 		if !seen[name] {
 			t.Errorf("no %s in %v", name, seen)
 		}
 	}
-	if len(seen) != 13 { // without aux.txt, with the note
+	if len(seen) != 15 { // without aux.txt, with the note
 		t.Errorf("%d names: %v", len(seen), seen)
 	}
 }
