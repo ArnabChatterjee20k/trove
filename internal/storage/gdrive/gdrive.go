@@ -186,9 +186,56 @@ func (d *Drive) Rename(ctx context.Context, id, name string, modified time.Time)
 	return d.readFile(ctx, resp)
 }
 
-func filePath(id string) string {
-	return "/drive/v3/files/" + url.PathEscape(id) + "?" + url.Values{"fields": {"trashed," + fileFields}}.Encode()
+// CreateFolder implements storage.Adapter. It gets the ID first, so that asking
+// again after a lost answer can't make a second folder.
+func (d *Drive) CreateFolder(ctx context.Context, name, parentID string) (storage.File, error) {
+	var ids struct {
+		IDs []string `json:"ids"`
+	}
+	if err := d.getJSON(ctx, "/drive/v3/files/generateIds", url.Values{"count": {"1"}, "space": {"drive"}}, &ids); err != nil {
+		return storage.File{}, err
+	}
+	if len(ids.IDs) != 1 {
+		return storage.File{}, errors.New("gdrive: got no ID for a new folder")
+	}
+	meta := map[string]any{"id": ids.IDs[0], "name": name, "mimeType": folderMIME}
+	if parentID != "" {
+		meta["parents"] = []string{parentID}
+	}
+	body, err := json.Marshal(meta)
+	if err != nil {
+		return storage.File{}, err
+	}
+	for attempt := 0; ; attempt++ {
+		resp, err := d.do(ctx, http.MethodPost, d.baseURL+"/drive/v3/files?"+readFields, body, jsonBody)
+		retry := err != nil && !errors.Is(err, storage.ErrUnauthorized)
+		if err == nil {
+			switch resp.StatusCode {
+			case http.StatusOK:
+				return d.readFile(ctx, resp)
+			case http.StatusConflict: // an earlier attempt worked
+				closeBody(resp)
+				return d.Stat(ctx, ids.IDs[0])
+			}
+			err = apiError(resp)
+			closeBody(resp)
+			retry = isBusy(resp, err)
+		}
+		if !retry || attempt == maxRetries {
+			return storage.File{}, err
+		}
+		if err := d.backOff(ctx, attempt); err != nil {
+			return storage.File{}, err
+		}
+	}
 }
+
+// readFields asks for what readFile needs.
+var readFields = url.Values{"fields": {"trashed," + fileFields}}.Encode()
+
+var jsonBody = http.Header{"Content-Type": {"application/json; charset=UTF-8"}}
+
+func filePath(id string) string { return "/drive/v3/files/" + url.PathEscape(id) + "?" + readFields }
 
 // readFile reads the answer to a request for filePath.
 func (d *Drive) readFile(ctx context.Context, resp *http.Response) (storage.File, error) {
@@ -212,7 +259,7 @@ func (d *Drive) patch(ctx context.Context, id string, change map[string]any) (*h
 	if err != nil {
 		return nil, err
 	}
-	resp, err := d.do(ctx, http.MethodPatch, d.baseURL+filePath(id), body, http.Header{"Content-Type": {"application/json; charset=UTF-8"}})
+	resp, err := d.do(ctx, http.MethodPatch, d.baseURL+filePath(id), body, jsonBody)
 	if err != nil {
 		return nil, err
 	}
@@ -387,14 +434,24 @@ func (d *Drive) get(ctx context.Context, path string) (*http.Response, error) {
 		}
 		err = apiError(resp)
 		closeBody(resp)
-		if attempt == maxRetries || (resp.StatusCode < 500 && !errors.Is(err, storage.ErrRateLimited)) {
+		if attempt == maxRetries || !isBusy(resp, err) {
 			return nil, err
 		}
-		// 1, 2, 4 and 8 seconds, plus up to 1 so accounts don't retry together.
-		if err := d.Wait(ctx, time.Second<<attempt+rand.N(time.Second)); err != nil {
+		if err := d.backOff(ctx, attempt); err != nil {
 			return nil, err
 		}
 	}
+}
+
+// isBusy reports whether Google may answer differently in a moment.
+func isBusy(resp *http.Response, err error) bool {
+	return resp.StatusCode >= 500 || errors.Is(err, storage.ErrRateLimited)
+}
+
+// backOff waits 1, 2, 4 and then 8 seconds, plus up to 1 so accounts don't retry
+// together.
+func (d *Drive) backOff(ctx context.Context, attempt int) error {
+	return d.Wait(ctx, time.Second<<attempt+rand.N(time.Second))
 }
 
 func wait(ctx context.Context, d time.Duration) error {
