@@ -27,6 +27,28 @@ type fileJSON struct {
 	Size      int64     `json:"size"`
 	Modified  time.Time `json:"modified"`
 	WebURL    string    `json:"webUrl,omitempty"`
+	Location  string    `json:"location,omitempty"` // only for search results
+}
+
+func toFileJSON(accountID string, f storage.File) fileJSON {
+	return fileJSON{
+		AccountID: accountID, ID: f.ID, Name: f.Name, IsFolder: f.IsFolder,
+		Size: f.Size, Modified: f.Modified, WebURL: f.WebURL,
+	}
+}
+
+// inOrder sorts folders first, then by name.
+func inOrder(a, b fileJSON) int {
+	if a.IsFolder != b.IsFolder {
+		if a.IsFolder {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Or(
+		strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)),
+		strings.Compare(a.AccountID+a.ID, b.AccountID+b.ID),
+	)
 }
 
 type crumbJSON struct {
@@ -56,26 +78,59 @@ func (s *server) listFiles(w http.ResponseWriter, r *http.Request) {
 			found, err = s.Store.Folder(r.Context(), id, folderID)
 		}
 		for _, f := range found {
-			files = append(files, fileJSON{id, f.ID, f.Name, f.IsFolder, f.Size, f.Modified, f.WebURL})
+			files = append(files, toFileJSON(id, f))
 		}
 	}
 	if err != nil {
 		internalError(w, "list files", err)
 		return
 	}
-	slices.SortFunc(files, func(a, b fileJSON) int {
-		if a.IsFolder != b.IsFolder {
-			if a.IsFolder {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Or(
-			strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)),
-			strings.Compare(a.AccountID+a.ID, b.AccountID+b.ID),
-		)
-	})
+	slices.SortFunc(files, inOrder)
 	writeJSON(w, map[string]any{"path": path, "files": files})
+}
+
+// search finds files and folders by name in every account.
+func (s *server) search(w http.ResponseWriter, r *http.Request) {
+	const most = 200
+	files := []fileJSON{}
+	words := strings.Fields(r.FormValue("q"))
+	if len(words) == 0 {
+		writeJSON(w, map[string]any{"files": files, "more": false})
+		return
+	}
+	found, err := s.Store.Search(r.Context(), words)
+	if err != nil {
+		internalError(w, "search", err)
+		return
+	}
+	parents := make(map[string]string, len(found))
+	matches := make([]fileJSON, len(found))
+	for i, f := range found {
+		matches[i] = toFileJSON(f.AccountID, f.File)
+		parents[f.AccountID+"/"+f.ID] = f.ParentID
+	}
+	slices.SortFunc(matches, inOrder)
+	more := false
+	for _, f := range matches {
+		path, err := s.path(r.Context(), f.AccountID, parents[f.AccountID+"/"+f.ID])
+		if errors.Is(err, storage.ErrNotFound) {
+			continue // its folder just went to the trash
+		}
+		if err != nil {
+			internalError(w, "search", err)
+			return
+		}
+		if more = len(files) == most; more {
+			break
+		}
+		names := make([]string, len(path))
+		for i, folder := range path {
+			names[i] = folder.Name
+		}
+		f.Location = strings.Join(names, " / ")
+		files = append(files, f)
+	}
+	writeJSON(w, map[string]any{"files": files, "more": more})
 }
 
 func (s *server) accountIDs(ctx context.Context) ([]string, error) {

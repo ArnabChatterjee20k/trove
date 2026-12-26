@@ -97,3 +97,24 @@ test("a file is listed even if the last answer was lost", async ({ page }) => {
   await expect(page.getByText("Uploaded")).toBeVisible();
   await expect(page.getByRole("link", { name: "lost.txt" })).toBeVisible();
 });
+
+test("search in every folder and open a result", async ({ page }) => {
+  await login(page);
+  const words = page.getByRole("searchbox");
+  await words.fill("GOA/50%");
+  await words.press("Enter");
+  await expect(page.getByText("Nothing has this name.")).toBeVisible();
+  await words.fill("list packing");
+  await words.press("Enter");
+  await expect(page.getByText("in Trip to Goa")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("link", { name: "packing list" })).toBeVisible();
+
+  await words.fill("goa");
+  await words.press("Enter");
+  await page.getByRole("link", { name: "Trip to Goa" }).click();
+  await expect(page.getByText("in Trip to Goa")).toBeHidden();
+  await expect(page.getByRole("link", { name: "packing list" })).toBeVisible();
+  await page.goBack();
+  await expect(words).toHaveValue("goa");
+});

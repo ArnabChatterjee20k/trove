@@ -2,9 +2,11 @@ package server_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -126,4 +128,63 @@ func TestDownloadOverTheNetwork(t *testing.T) {
 	if got, err := download(); err == nil {
 		t.Fatalf("a download cut off after %d bytes looked complete", len(got))
 	}
+}
+
+func TestSearch(t *testing.T) {
+	google := fakegoogle.New()
+	trip := google.AddFolder("Trip", "")
+	beach := google.AddFolder("Beach photos", trip)
+	google.AddFileIn(beach, "ÉTÉ beach 1.jpg", nil)
+	google.AddFile("100%.txt", nil)
+	old := google.AddFolder("Old", "")
+	google.AddFileIn(old, "old beach.jpg", nil)
+	handler, cookie := connected(t, google)
+	google.Trash(old, true)
+	wantSync(t, handler, cookie, "")
+
+	for query, want := range map[string]string{
+		"beach":        "Trip>Beach photos|Trip / Beach photos>ÉTÉ beach 1.jpg",
+		" 1  été ":     "Trip / Beach photos>ÉTÉ beach 1.jpg",
+		"%":            ">100%.txt",
+		"_":            "",
+		"beach nobody": "",
+		"  ":           "",
+	} {
+		if got, more := search(t, handler, cookie, query); got != want || more {
+			t.Errorf("%q = %q, more %v, want %q", query, got, more, want)
+		}
+	}
+}
+
+func TestSearchFindsTooMany(t *testing.T) {
+	google := fakegoogle.New()
+	for i := range 200 {
+		google.AddFile(fmt.Sprintf("photo %d", i), nil)
+	}
+	handler, cookie := connected(t, google)
+	if got, more := search(t, handler, cookie, "photo"); strings.Count(got, "|") != 199 || more {
+		t.Fatalf("%d results, more %v", strings.Count(got, "|")+1, more)
+	}
+	google.AddFile("photo 200", nil)
+	wantSync(t, handler, cookie, "")
+	if got, more := search(t, handler, cookie, "photo"); strings.Count(got, "|") != 199 || !more {
+		t.Fatalf("%d results, more %v", strings.Count(got, "|")+1, more)
+	}
+}
+
+func search(t *testing.T, handler http.Handler, cookie *http.Cookie, query string) (found string, more bool) {
+	t.Helper()
+	var body struct {
+		Files []struct{ Name, Location string }
+		More  bool
+	}
+	resp := send(handler, "GET", "/api/search?q="+url.QueryEscape(query), "", cookie)
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("search: status %d, %v", resp.StatusCode, err)
+	}
+	var got []string
+	for _, f := range body.Files {
+		got = append(got, f.Location+">"+f.Name)
+	}
+	return strings.Join(got, "|"), body.More
 }

@@ -1,8 +1,8 @@
-import { type ChangeEvent, useEffect, useState } from "react";
+import { type ChangeEvent, type FormEvent, useEffect, useState } from "react";
 import type { AccountsAnswer } from "./Accounts";
 import { api, errorText } from "./api";
 import { formatBytes } from "./format";
-import { Link } from "./router";
+import { goTo, Link } from "./router";
 import { uploads, useUploads } from "./uploads";
 
 interface File {
@@ -13,11 +13,15 @@ interface File {
   size: number;
   modified: string;
   webUrl?: string;
+  /** The folders it is in, for search results that are not at the top. */
+  location?: string;
 }
 
-interface Folder {
-  path: { id: string; name: string }[];
+interface Listing {
+  path?: { id: string; name: string }[];
   files: File[];
+  /** Whether the search found more than it shows. */
+  more?: boolean;
 }
 
 const encode = encodeURIComponent;
@@ -27,10 +31,12 @@ const folderPath = (account: string, id: string) =>
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
 export function Files({ path }: { path: string }) {
-  const [, , account = "", folder = ""] = path
+  const [, page, first = "", second = ""] = path
     .split("/")
     .map(decodeURIComponent);
-  const [listing, setListing] = useState<Folder>();
+  const search = page === "search" ? first : "";
+  const [account, folder] = page === "folder" ? [first, second] : ["", ""];
+  const [listing, setListing] = useState<Listing>();
   const [emails, setEmails] = useState<Map<string, string>>();
   const [problems, setProblems] = useState<string[]>([]);
   const [folderProblem, setFolderProblem] = useState("");
@@ -58,22 +64,23 @@ export function Files({ path }: { path: string }) {
   // or an upload has finished.
   useEffect(() => {
     const stop = new AbortController();
-    const query = folder
-      ? `?account=${encode(account)}&folder=${encode(folder)}`
-      : "";
-    api(`/files${query}`, { signal: stop.signal })
+    let from = "/files";
+    if (search) from = `/search?q=${encode(search)}`;
+    else if (folder)
+      from = `/files?account=${encode(account)}&folder=${encode(folder)}`;
+    api(from, { signal: stop.signal })
       .then((response) => response.json())
-      .then((found: Folder) => {
+      .then((found: Listing) => {
         setListing(found);
         setFolderProblem("");
       })
       .catch((error) => {
         if (stop.signal.aborted) return;
-        setListing({ path: [], files: [] });
+        setListing({ files: [] });
         setFolderProblem(errorText(error));
       });
     return () => stop.abort();
-  }, [account, folder, synced, uploaded]);
+  }, [account, folder, search, synced, uploaded]);
 
   if (emails?.size === 0)
     return (
@@ -91,49 +98,75 @@ export function Files({ path }: { path: string }) {
     event.target.value = ""; // so the same file can be chosen again
   }
 
+  function find(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const words = new FormData(event.currentTarget).get("words");
+    const wanted = String(words).trim();
+    goTo(wanted ? `/search/${encode(wanted)}` : "/");
+  }
+
   const empty = listing?.files.length === 0 && !folderProblem;
   return (
     <section>
+      <search>
+        <form className="search" onSubmit={find}>
+          <input
+            key={search}
+            type="search"
+            name="words"
+            aria-label="Search by name"
+            placeholder="Search by name"
+            defaultValue={search}
+          />
+          <button type="submit">Search</button>
+        </form>
+      </search>
       <nav aria-label="Folders" className="crumbs">
         <Link to="/">All files</Link>
-        {listing?.path.map(({ id, name }) => (
+        {search && <span>Results for “{search}”</span>}
+        {listing?.path?.map(({ id, name }) => (
           <Link key={id} to={folderPath(account, id)}>
             {name}
           </Link>
         ))}
       </nav>
-      <div className="actions">
-        <label className="button">
-          Upload files
-          <input type="file" multiple onChange={upload} />
-        </label>
-        {!folder && emails && emails.size > 1 && (
-          <select
-            aria-label="Upload to"
-            value={chosen}
-            onChange={(event) => setChosen(event.target.value)}
-          >
-            <option value="">to the account with the most space</option>
-            {[...emails].map(([id, email]) => (
-              <option key={id} value={id}>
-                to {email}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
+      {!search && (
+        <div className="actions">
+          <label className="button">
+            Upload files
+            <input type="file" multiple onChange={upload} />
+          </label>
+          {!folder && emails && emails.size > 1 && (
+            <select
+              aria-label="Upload to"
+              value={chosen}
+              onChange={(event) => setChosen(event.target.value)}
+            >
+              <option value="">to the account with the most space</option>
+              {[...emails].map(([id, email]) => (
+                <option key={id} value={id}>
+                  to {email}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
       {[...problems, folderProblem].filter(Boolean).map((problem) => (
         <p role="alert" key={problem}>
           {problem}
         </p>
       ))}
       {!synced && <p role="status">Checking Google for changes…</p>}
-      {empty && synced && <p>This folder is empty.</p>}
+      {empty && synced && (
+        <p>{search ? "Nothing has this name." : "This folder is empty."}</p>
+      )}
       <ul className="files">
         {listing?.files.map((file) => (
           <li key={`${file.accountId}/${file.id}`}>
             <Name file={file} />
             <small>
+              {file.location && <span>in {file.location}</span>}
               {emails && emails.size > 1 && (
                 <span>{emails.get(file.accountId)}</span>
               )}
@@ -147,6 +180,9 @@ export function Files({ path }: { path: string }) {
           </li>
         ))}
       </ul>
+      {listing?.more && (
+        <p>There are more results. Add a word to narrow them.</p>
+      )}
     </section>
   );
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"trove/internal/storage"
@@ -127,6 +129,28 @@ func (s *Store) Folder(ctx context.Context, accountID, folderID string) ([]stora
 		files = append(files, f)
 	}
 	return files, rows.Err()
+}
+
+// Search returns the files of every account with all the words in their name,
+// in any order. SQLite only ignores case for English letters, so Go compares.
+func (s *Store) Search(ctx context.Context, words []string) ([]StoredFile, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT account_id, "+fileColumns+" FROM files")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var found []StoredFile
+	for rows.Next() {
+		var f StoredFile
+		if f.File, err = scanFile(rows, &f.AccountID); err != nil {
+			return nil, err
+		}
+		name := strings.ToLower(f.Name)
+		if !slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(name, strings.ToLower(word)) }) {
+			found = append(found, f)
+		}
+	}
+	return found, rows.Err()
 }
 
 // File returns one file, or storage.ErrNotFound.
