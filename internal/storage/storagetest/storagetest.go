@@ -1,0 +1,171 @@
+// Package storagetest holds the tests every storage adapter must pass.
+package storagetest
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"testing"
+	"time"
+
+	"memorylane/internal/storage"
+)
+
+// Run checks an adapter connected to an empty account.
+func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
+	t.Run("upload in pieces, list and download", func(t *testing.T) {
+		a := connect(t)
+		content := pattern(2*a.PieceSize() + 123)
+		file := upload(t, a, "photo.jpg", content)
+
+		sum := sha256.Sum256(content)
+		if file.SHA256 != hex.EncodeToString(sum[:]) || file.Size != int64(len(content)) {
+			t.Fatalf("wrong checksum or size: %+v", file)
+		}
+		if !file.Modified.Equal(modified) {
+			t.Fatalf("modified = %v, want %v", file.Modified, modified)
+		}
+		if got := listAll(t, a); len(got) != 1 || got[0].ID != file.ID {
+			t.Fatalf("list = %+v, want only %s", got, file.ID)
+		}
+		if got := download(t, a, file.ID); !bytes.Equal(got, content) {
+			t.Fatalf("downloaded %d different bytes", len(got))
+		}
+	})
+
+	t.Run("empty file", func(t *testing.T) {
+		a := connect(t)
+		file := upload(t, a, "empty.txt", nil)
+		if got := download(t, a, file.ID); len(got) != 0 {
+			t.Fatalf("got %d bytes, want none", len(got))
+		}
+	})
+
+	t.Run("continue an interrupted upload", func(t *testing.T) {
+		a := connect(t)
+		content := pattern(2 * a.PieceSize())
+		total := int64(len(content))
+		session := start(t, a, "video.mp4", total)
+
+		p, err := a.UploadProgress(t.Context(), session, total)
+		if err != nil || p.Received != 0 || p.File != nil {
+			t.Fatalf("before the first piece: %+v, %v", p, err)
+		}
+		if _, err = a.UploadPiece(t.Context(), session, 0, total, content[:a.PieceSize()]); err != nil {
+			t.Fatal(err)
+		}
+		p, err = a.UploadProgress(t.Context(), session, total)
+		if err != nil || p.Received != a.PieceSize() || p.File != nil {
+			t.Fatalf("after one piece: %+v, %v", p, err)
+		}
+		p, err = a.UploadPiece(t.Context(), session, p.Received, total, content[p.Received:])
+		if err != nil || p.File == nil {
+			t.Fatalf("after the last piece: %+v, %v", p, err)
+		}
+		if got := download(t, a, p.File.ID); !bytes.Equal(got, content) {
+			t.Fatal("content changed")
+		}
+	})
+
+	t.Run("refuse a piece of the wrong size", func(t *testing.T) {
+		a := connect(t)
+		total := 2 * a.PieceSize()
+		session := start(t, a, "bad.bin", total)
+		_, err := a.UploadPiece(t.Context(), session, 0, total, pattern(a.PieceSize()-1))
+		if !errors.Is(err, storage.ErrBadPiece) {
+			t.Fatalf("err = %v, want ErrBadPiece", err)
+		}
+	})
+
+	t.Run("missing file", func(t *testing.T) {
+		_, err := connect(t).Open(t.Context(), "does-not-exist")
+		if !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("err = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("space grows by the uploaded size", func(t *testing.T) {
+		a := connect(t)
+		before, err := a.Space(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		upload(t, a, "a.bin", pattern(1000))
+		after, err := a.Space(t.Context())
+		if err != nil || after.Used-before.Used != 1000 {
+			t.Fatalf("before %+v, after %+v, %v", before, after, err)
+		}
+	})
+}
+
+var modified = time.Date(2020, 5, 17, 10, 30, 0, 0, time.UTC)
+
+func pattern(n int64) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(i % 251)
+	}
+	return b
+}
+
+func start(t *testing.T, a storage.Adapter, name string, size int64) string {
+	t.Helper()
+	session, err := a.StartUpload(t.Context(), storage.NewFile{
+		Name: name, MIMEType: "application/octet-stream", Size: size, Modified: modified,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session
+}
+
+func upload(t *testing.T, a storage.Adapter, name string, content []byte) storage.File {
+	t.Helper()
+	total := int64(len(content))
+	session := start(t, a, name, total)
+	for offset := int64(0); ; {
+		end := min(offset+a.PieceSize(), total)
+		p, err := a.UploadPiece(t.Context(), session, offset, total, content[offset:end])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.File != nil {
+			return *p.File
+		}
+		if p.Received <= offset {
+			t.Fatalf("no progress at byte %d", offset)
+		}
+		offset = p.Received
+	}
+}
+
+func listAll(t *testing.T, a storage.Adapter) []storage.File {
+	t.Helper()
+	var all []storage.File
+	for token := ""; ; {
+		page, err := a.List(t.Context(), token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, page.Files...)
+		if token = page.Next; token == "" {
+			return all
+		}
+	}
+}
+
+func download(t *testing.T, a storage.Adapter, id string) []byte {
+	t.Helper()
+	r, err := a.Open(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	b, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

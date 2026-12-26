@@ -1,0 +1,82 @@
+// Package storage defines what Memorylane needs from a place that keeps files.
+// Google Drive is the first adapter; others plug in by implementing Adapter.
+package storage
+
+import (
+	"context"
+	"errors"
+	"io"
+	"time"
+)
+
+// Errors every adapter must map its own failures to.
+var (
+	ErrNotFound       = errors.New("storage: file not found")
+	ErrUnauthorized   = errors.New("storage: account must be reconnected")
+	ErrRateLimited    = errors.New("storage: too many requests")
+	ErrFull           = errors.New("storage: account is full")
+	ErrSessionExpired = errors.New("storage: upload session expired, start again")
+	ErrBadPiece       = errors.New("storage: piece has the wrong size or position")
+)
+
+// Adapter is one connected account.
+type Adapter interface {
+	// Space reports how full the account is.
+	Space(ctx context.Context) (Space, error)
+	// List returns one page of files that are not in the trash. An empty
+	// pageToken starts at the beginning; an empty Page.Next marks the end.
+	List(ctx context.Context, pageToken string) (Page, error)
+	// Open streams a file's content. The caller closes it.
+	Open(ctx context.Context, id string) (io.ReadCloser, error)
+	// PieceSize is the number every piece but the last must be a multiple of.
+	PieceSize() int64
+	// StartUpload opens an upload that survives restarts and returns its session.
+	StartUpload(ctx context.Context, f NewFile) (session string, err error)
+	// UploadPiece sends the bytes starting at offset. total is the full file size.
+	UploadPiece(ctx context.Context, session string, offset, total int64, piece []byte) (Progress, error)
+	// UploadProgress asks how much of an interrupted upload has arrived.
+	UploadProgress(ctx context.Context, session string, total int64) (Progress, error)
+}
+
+// Space is an account's storage in bytes.
+type Space struct {
+	Used int64
+	// Limit is 0 when the account has no limit.
+	Limit int64
+}
+
+// File describes a stored file or folder.
+type File struct {
+	ID       string
+	Name     string
+	ParentID string
+	MIMEType string
+	IsFolder bool
+	Size     int64
+	Modified time.Time
+	// SHA256 is lowercase hex. Empty for folders and for documents that only
+	// exist online, such as Google Docs.
+	SHA256 string
+}
+
+// Page is one part of a file list.
+type Page struct {
+	Files []File
+	Next  string
+}
+
+// NewFile describes a file about to be uploaded.
+type NewFile struct {
+	Name string
+	// ParentID is empty for the account's top folder.
+	ParentID string
+	MIMEType string
+	Size     int64
+	Modified time.Time
+}
+
+// Progress is the state of an upload. File is set once it is complete.
+type Progress struct {
+	Received int64
+	File     *File
+}
