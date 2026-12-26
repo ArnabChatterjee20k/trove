@@ -134,3 +134,15 @@ func TestBusyGoogleIsRetried(t *testing.T) {
 		}
 	}
 }
+
+func TestLostAnswerMakesOneFolder(t *testing.T) {
+	drive, google := connect(t, fakegoogle.Token)
+	google.DropCreate()
+	folder, err := drive.CreateFolder(t.Context(), "Trip", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := google.IDs(); len(ids) != 1 || ids[0] != folder.ID {
+		t.Fatalf("folders = %v, want only %s", ids, folder.ID)
+	}
+}

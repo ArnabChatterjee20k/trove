@@ -103,6 +103,21 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 		}
 	})
 
+	t.Run("create folders", func(t *testing.T) {
+		a := connect(t)
+		trip, err := a.CreateFolder(t.Context(), "Trip", "")
+		if err != nil || !trip.IsFolder || trip.Name != "Trip" || trip.ParentID != "" {
+			t.Fatalf("got %+v, %v", trip, err)
+		}
+		day, err := a.CreateFolder(t.Context(), "Day 1", trip.ID)
+		if err != nil || day.ParentID != trip.ID {
+			t.Fatalf("got %+v, %v, want it in %s", day, err, trip.ID)
+		}
+		if got, err := a.Stat(t.Context(), day.ID); err != nil || got != day {
+			t.Fatalf("stat = %+v, %v, want %+v", got, err, day)
+		}
+	})
+
 	t.Run("rename", func(t *testing.T) {
 		a := connect(t)
 		want := upload(t, a, "old.txt", []byte("1"))

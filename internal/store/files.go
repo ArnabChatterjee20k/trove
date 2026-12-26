@@ -134,6 +134,35 @@ func (s *Store) Folder(ctx context.Context, accountID, folderID string) ([]stora
 	return files, rows.Err()
 }
 
+// FindFolders returns the listed folders with this name and place, in a fixed
+// order. An empty accountID matches every account.
+func (s *Store) FindFolders(ctx context.Context, accountID, parentID, name string) ([]StoredFile, error) {
+	return s.findFiles(ctx, `WHERE (account_id = ?1 OR ?1 = '') AND parent_id = ?2 AND name = ?3 AND is_folder
+		ORDER BY account_id, id`, accountID, parentID, name)
+}
+
+// AddFile puts one file on the list.
+func (s *Store) AddFile(ctx context.Context, accountID string, f storage.File) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error { return putFiles(ctx, tx, accountID, []storage.File{f}) })
+}
+
+func (s *Store) findFiles(ctx context.Context, where string, args ...any) ([]StoredFile, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT account_id, "+fileColumns+" FROM files "+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var found []StoredFile
+	for rows.Next() {
+		var f StoredFile
+		if f.File, err = scanFile(rows, &f.AccountID); err != nil {
+			return nil, err
+		}
+		found = append(found, f)
+	}
+	return found, rows.Err()
+}
+
 // Search returns the files of every account with all the words in their name,
 // in any order. SQLite only ignores case for English letters, so Go compares.
 // Accents can be written in two ways, and Macs use the other one.
