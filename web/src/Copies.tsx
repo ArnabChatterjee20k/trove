@@ -27,6 +27,7 @@ export function Copies({ accounts }: { accounts: Account[] }) {
   const [copies, setCopies] = useState<Copy[]>([]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
+  const [loadProblem, setLoadProblem] = useState("");
   const [asked, setAsked] = useState(0);
 
   useEffect(() => {
@@ -38,17 +39,23 @@ export function Copies({ accounts }: { accounts: Account[] }) {
         const answer: { copies: Copy[]; busy: boolean } = await response.json();
         setCopies(answer.copies);
         setBusy(answer.busy);
-        if (answer.busy && !stop.signal.aborted) timer = setTimeout(load, 1000);
+        setLoadProblem("");
+        again(answer.busy ? 1000 : 30_000); // it also runs by itself
       } catch (error) {
-        if (!stop.signal.aborted) setProblem(errorText(error));
+        if (stop.signal.aborted) return;
+        setLoadProblem(errorText(error));
+        again(3000);
       }
+    }
+    function again(after: number) {
+      if (!stop.signal.aborted) timer = setTimeout(load, after);
     }
     load();
     return () => {
       stop.abort();
       clearTimeout(timer);
     };
-  }, [asked]);
+  }, [asked, accounts]);
 
   async function run(path: string, method: string) {
     setProblem("");
@@ -66,11 +73,12 @@ export function Copies({ accounts }: { accounts: Account[] }) {
   }
 
   const email = (id: string) => accounts.find((a) => a.id === id)?.email ?? id;
-  if (copies.length === 0 && !problem) return null;
+  const shown = problem || loadProblem;
+  if (copies.length === 0 && !shown) return null;
   return (
     <>
       <h2>Second copies</h2>
-      {problem && <p role="alert">{problem}</p>}
+      {shown && <p role="alert">{shown}</p>}
       <ul className="accounts">
         {copies.map((copy) => (
           <li key={`${copy.accountId}/${copy.folderId}`}>
@@ -115,6 +123,7 @@ function progress({ running, copied, left, completeAt }: Copy): string {
 /** A button that becomes the choice of the account for a second copy. */
 export function KeepCopy({ folder }: { folder: File }) {
   const [others, setOthers] = useState<Account[]>();
+  const [current, setCurrent] = useState<Account>();
   const [state, setState] = useState<"" | "busy" | "started">("");
   const [problem, setProblem] = useState("");
 
@@ -131,8 +140,21 @@ export function KeepCopy({ folder }: { folder: File }) {
 
   const choose = () =>
     run(async () => {
-      const answer: AccountsAnswer = await (await api("/accounts")).json();
-      setOthers(answer.accounts.filter(({ id }) => id !== folder.accountId));
+      const { accounts }: AccountsAnswer = await (
+        await api("/accounts")
+      ).json();
+      const { copies }: { copies: Copy[] } = await (
+        await api("/copies")
+      ).json();
+      const copy = copies.find(
+        (c) => c.accountId === folder.accountId && c.folderId === folder.id,
+      );
+      setCurrent(accounts.find(({ id }) => id === copy?.toAccountId));
+      setOthers(
+        accounts.filter(
+          ({ id }) => id !== folder.accountId && id !== copy?.toAccountId,
+        ),
+      );
       return "";
     });
 
@@ -159,7 +181,14 @@ export function KeepCopy({ folder }: { folder: File }) {
           Keep a second copy
         </button>
       )}
-      {others?.length === 0 && (
+      {current && (
+        <p>
+          {current.email} has a copy.
+          {others?.length !== 0 &&
+            " If you choose another account, that copy stays but gets no more changes."}
+        </p>
+      )}
+      {others?.length === 0 && !current && (
         <p>
           A second copy needs another account.{" "}
           <Link to="/accounts">Connect one</Link>

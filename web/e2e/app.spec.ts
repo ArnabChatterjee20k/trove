@@ -337,3 +337,33 @@ test("keep a second copy of a folder", async ({ page }) => {
   await page.getByRole("button", { name: "Stop copying" }).click();
   await expect(page.getByText("Second copies")).toBeHidden();
 });
+
+test("second copies stay up to date on the page", async ({ page }) => {
+  await login(page);
+  const keep = async () => {
+    await page.getByRole("button", { name: "Change Family" }).click();
+    await page.getByRole("button", { name: "Keep a second copy" }).click();
+  };
+  await keep();
+  await page.getByRole("button", { name: /^Copy to / }).click();
+  await expect(page.getByText("Trove is making the copy")).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
+  await keep();
+  await expect(page.getByText(/ has a copy\.$/)).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
+
+  // One failed request doesn't freeze the page.
+  await page.route("**/api/copies", (route) => route.abort(), { times: 1 });
+  await page.getByRole("link", { name: "Accounts" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText(/^Complete on /)).toBeVisible();
+  await expect(page.getByRole("alert")).toBeHidden();
+
+  page.on("dialog", (dialog) => dialog.accept());
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: /^second@example\.com/ })
+    .getByRole("button", { name: "Disconnect" })
+    .click();
+  await expect(page.getByText("Second copies")).toBeHidden();
+});
