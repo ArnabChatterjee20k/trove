@@ -100,12 +100,17 @@ func TestTrashAndRestore(t *testing.T) {
 	b.wantTrash("Trip beach.jpg notes.txt")
 
 	b.do("POST", beach+"/restore", "", http.StatusConflict) // its folder is in the trash
+	b.wantTrash("Trip beach.jpg notes.txt")
+	b.do("POST", "gone/restore", "", http.StatusNotFound)
 	b.do("POST", notes+"/restore", "", http.StatusNoContent)
 	b.wantList("", "notes.txt")
 	b.do("POST", trip+"/restore", "", http.StatusNoContent)
+	wantFolder(t, b.handler, b.cookie, "", "Trip notes.txt") // at once
 	wantSync(t, b.handler, b.cookie, "")
+	b.wantList("?account=account-1&folder="+day, "Trip/ Day/")
+	b.wantTrash("beach.jpg")
+	b.do("POST", beach+"/restore", "", http.StatusNoContent)
 	b.wantList("?account=account-1&folder="+day, "Trip/ Day/ beach.jpg")
-	b.wantTrash("")
 }
 
 func TestTrashOfSeveralAccounts(t *testing.T) {
@@ -116,4 +121,19 @@ func TestTrashOfSeveralAccounts(t *testing.T) {
 	b.wantTrash("a b c")
 	all[1].SignOut()
 	b.wantTrash("a c")
+}
+
+func TestChangeARestoredFolder(t *testing.T) {
+	for _, change := range []string{`{"name":"Goa"}`, `{"parentId":""}`} {
+		t.Run(change, func(t *testing.T) {
+			b, google, _, day, _, _ := openTree(t)
+			b.do("DELETE", day, "", http.StatusNoContent)
+			google.Trash(day, false) // on another device
+			b.do("PATCH", day, change, http.StatusNoContent)
+			wantSync(t, b.handler, b.cookie, "")
+			if found, _ := search(t, b.handler, b.cookie, "beach"); found == "" {
+				t.Fatal("the files in it are missing")
+			}
+		})
+	}
 }

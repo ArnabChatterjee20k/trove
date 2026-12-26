@@ -151,6 +151,24 @@ func (s *Store) AddFile(ctx context.Context, accountID string, f storage.File) e
 	})
 }
 
+// UpdateFile puts a changed or restored file on the list. A folder that was not
+// listed can have files in it that aren't either, so everything is listed again
+// at the next sync.
+func (s *Store) UpdateFile(ctx context.Context, accountID string, f storage.File) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if f.IsFolder {
+			if _, err := tx.ExecContext(ctx, `UPDATE accounts SET listed_at = 0 WHERE id = ?1
+				AND NOT EXISTS (SELECT 1 FROM files WHERE account_id = ?1 AND id = ?2)`, accountID, f.ID); err != nil {
+				return err
+			}
+		}
+		if err := putFiles(ctx, tx, accountID, []storage.File{f}); err != nil {
+			return err
+		}
+		return showOrphans(ctx, tx, accountID, []storage.File{f})
+	})
+}
+
 // RemoveTree takes a file off the list, or a folder with everything in it.
 func (s *Store) RemoveTree(ctx context.Context, accountID, id string) error {
 	_, err := s.db.ExecContext(ctx, `WITH RECURSIVE tree (id) AS (

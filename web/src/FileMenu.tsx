@@ -49,7 +49,13 @@ export function FileMenu({
   }
 
   return (
-    <dialog ref={dialog} tabIndex={-1} aria-label={file.name} onClose={onClose}>
+    <dialog
+      ref={dialog}
+      tabIndex={-1}
+      aria-label={file.name}
+      onClose={onClose}
+      onCancel={(event) => busy && event.preventDefault()}
+    >
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -76,7 +82,7 @@ export function FileMenu({
         <button type="button" disabled={busy} onClick={() => run("trash")}>
           Move to trash
         </button>
-        <button type="button" onClick={onClose}>
+        <button type="button" disabled={busy} onClick={onClose}>
           Close
         </button>
       </form>
