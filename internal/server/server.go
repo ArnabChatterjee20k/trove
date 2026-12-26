@@ -37,6 +37,7 @@ type server struct {
 	starts   locks         // by the file being uploaded
 	folders  locks         // by parent and name
 	lost     sync.Map      // accounts where a folder may have been made without an answer
+	finding  locks         // by account, while looking for lost folders
 	pieces   chan struct{} // limits how many pieces are in memory
 }
 

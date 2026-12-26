@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"trove/internal/storage"
+	"trove/internal/store"
 )
 
 type folderJSON struct {
@@ -105,13 +106,23 @@ func (s *server) findLostFolders(ctx context.Context, accountID string) error {
 		if accountID != "" && accountID != a.ID {
 			continue
 		}
-		if _, lost := s.lost.LoadAndDelete(a.ID); !lost {
-			continue
+		if err := s.findLostIn(ctx, a); err != nil {
+			return err
 		}
-		if problem := s.syncAccount(ctx, a); problem != "" {
-			s.lost.Store(a.ID, true)
-			return errors.New(problem)
-		}
+	}
+	return nil
+}
+
+func (s *server) findLostIn(ctx context.Context, a store.ConnectedAccount) error {
+	// Others wait here until the list is up to date again.
+	defer s.finding.lock(a.ID)()
+	// The mark goes first, so one that is set during the sync stays.
+	if _, lost := s.lost.LoadAndDelete(a.ID); !lost {
+		return nil
+	}
+	if problem := s.syncAccount(ctx, a); problem != "" {
+		s.lost.Store(a.ID, true)
+		return errors.New(problem)
 	}
 	return nil
 }

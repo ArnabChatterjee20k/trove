@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 )
 
@@ -72,16 +73,22 @@ func TestFolderGoesWhereItIsAlready(t *testing.T) {
 	b.folder("", "", "Big", 250, http.StatusInsufficientStorage)
 }
 
-func TestFolderAfterALongOutage(t *testing.T) {
+func TestFoldersAfterALongOutage(t *testing.T) {
 	b, google := openBrowser(t)
 	trip := b.folder("", "", "Trip", 0, http.StatusOK)
-	google.DropCreate()
-	google.FailAfterDrop(1000)
-	b.folder(trip.AccountID, trip.ID, "Day 1", 0, http.StatusServiceUnavailable)
-	b.folder(trip.AccountID, trip.ID, "Day 1", 0, http.StatusServiceUnavailable) // still down
-	google.FailNext(0, 0, "")
-	day := b.folder(trip.AccountID, trip.ID, "Day 1", 0, http.StatusOK)
-	if ids := google.IDs(); len(ids) != 2 || day.ID != ids[1] {
-		t.Fatalf("folders = %v, got %v, want the one from the first try", ids, day)
+	makeAll := func(want int) {
+		var wait sync.WaitGroup
+		for i := range 8 {
+			wait.Go(func() { b.folder(trip.AccountID, trip.ID, fmt.Sprint("Day ", i), 0, want) })
+		}
+		wait.Wait()
+	}
+	google.LoseFolders(true)
+	makeAll(http.StatusServiceUnavailable)
+	makeAll(http.StatusServiceUnavailable) // still down
+	google.LoseFolders(false)
+	makeAll(http.StatusOK)
+	if n := len(google.IDs()); n != 9 {
+		t.Fatalf("%d folders, want 9", n)
 	}
 }

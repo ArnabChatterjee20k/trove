@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,16 +52,16 @@ type Google struct {
 	oldestCursor int
 	cut          bool
 
-	codes         map[string]signIn
-	signedOut     bool
-	accept        int  // how much of the next piece arrives before the connection drops; -1 is normal
-	late          bool // the next piece arrives after the next question about it
-	dropRename    bool
-	dropCreate    bool
-	failAfterDrop int
-	corrupt       bool // changes the next byte that arrives
-	expired       bool // the access token
-	refreshes     int
+	codes       map[string]signIn
+	signedOut   bool
+	accept      int  // how much of the next piece arrives before the connection drops; -1 is normal
+	late        bool // the next piece arrives after the next question about it
+	dropRename  bool
+	dropCreate  bool
+	loseFolders bool
+	corrupt     bool // changes the next byte that arrives
+	expired     bool // the access token
+	refreshes   int
 }
 
 type file struct {
@@ -130,6 +131,14 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if g.signedOut || g.expired || r.Header.Get("Authorization") != "Bearer "+g.accessToken {
 		writeError(w, http.StatusUnauthorized, "authError")
+		return
+	}
+	if g.loseFolders && r.Method == http.MethodPost && r.URL.Path == "/drive/v3/files" {
+		g.mux.ServeHTTP(httptest.NewRecorder(), r)
+		panic(http.ErrAbortHandler)
+	}
+	if g.loseFolders && strings.HasPrefix(r.URL.Path, "/drive/v3/changes") {
+		writeError(w, http.StatusServiceUnavailable, "backendError")
 		return
 	}
 	if f := g.fail; f != nil {
@@ -247,10 +256,7 @@ func (g *Google) inTrash(f *file) bool {
 func (g *Google) FailNext(times, status int, reason string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.fail = nil
-	if times > 0 {
-		g.fail = &failure{times, status, reason}
-	}
+	g.fail = &failure{times, status, reason}
 }
 
 // DropAfter breaks the connection when this much of the next piece has arrived.
@@ -282,11 +288,12 @@ func (g *Google) DropCreate() {
 	g.dropCreate = true
 }
 
-// FailAfterDrop makes Google unreachable once DropCreate has happened.
-func (g *Google) FailAfterDrop(times int) {
+// LoseFolders starts or ends an outage in which new folders are made but no
+// answer arrives, and changes can't be read.
+func (g *Google) LoseFolders(on bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.failAfterDrop = times
+	g.loseFolders = on
 }
 
 // IDs returns every file ever stored, oldest first.
@@ -457,9 +464,6 @@ func (g *Google) create(w http.ResponseWriter, r *http.Request) {
 	f := g.store(meta, nil)
 	if g.dropCreate {
 		g.dropCreate = false
-		if g.failAfterDrop > 0 {
-			g.fail = &failure{g.failAfterDrop, http.StatusServiceUnavailable, "backendError"}
-		}
 		panic(http.ErrAbortHandler)
 	}
 	writeJSON(w, changedFile{f.meta, false, true})
