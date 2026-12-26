@@ -4,6 +4,7 @@ package gdrive
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,17 +71,29 @@ func (d *Drive) Space(ctx context.Context) (storage.Space, error) {
 
 // List implements storage.Adapter.
 func (d *Drive) List(ctx context.Context, pageToken string) (storage.Page, error) {
+	return d.list(ctx, false, pageToken)
+}
+
+// ListTrash implements storage.Adapter.
+func (d *Drive) ListTrash(ctx context.Context, pageToken string) (storage.Page, error) {
+	return d.list(ctx, true, pageToken)
+}
+
+func (d *Drive) list(ctx context.Context, trash bool, pageToken string) (storage.Page, error) {
 	query := url.Values{
-		"q":        {"trashed = false and 'me' in owners"},
+		"q":        {fmt.Sprintf("trashed = %v and 'me' in owners", trash)},
 		"pageSize": {"1000"},
-		"fields":   {"nextPageToken,files(" + fileFields + ")"},
+		"fields":   {"nextPageToken,files(explicitlyTrashed," + fileFields + ")"},
 	}
 	if pageToken != "" {
 		query.Set("pageToken", pageToken)
 	}
 	var list struct {
-		NextPageToken string     `json:"nextPageToken"`
-		Files         []fileJSON `json:"files"`
+		NextPageToken string `json:"nextPageToken"`
+		Files         []struct {
+			fileJSON
+			ExplicitlyTrashed bool `json:"explicitlyTrashed"`
+		} `json:"files"`
 	}
 	if err := d.getJSON(ctx, "/drive/v3/files", query, &list); err != nil {
 		return storage.Page{}, err
@@ -89,9 +102,11 @@ func (d *Drive) List(ctx context.Context, pageToken string) (storage.Page, error
 	if err != nil {
 		return storage.Page{}, err
 	}
-	page := storage.Page{Next: list.NextPageToken, Files: make([]storage.File, len(list.Files))}
-	for i, f := range list.Files {
-		page.Files[i] = f.toFile(root)
+	page := storage.Page{Next: list.NextPageToken}
+	for _, f := range list.Files {
+		if f.ExplicitlyTrashed == trash {
+			page.Files = append(page.Files, f.toFile(root))
+		}
 	}
 	return page, nil
 }
@@ -179,7 +194,32 @@ func (d *Drive) Stat(ctx context.Context, id string) (storage.File, error) {
 
 // Rename implements storage.Adapter.
 func (d *Drive) Rename(ctx context.Context, id, name string, modified time.Time) (storage.File, error) {
-	resp, err := d.patch(ctx, id, map[string]any{"name": name, "modifiedTime": modified.UTC().Format(time.RFC3339Nano)})
+	return d.change(ctx, id, nil, map[string]any{"name": name, "modifiedTime": modified.UTC().Format(time.RFC3339Nano)})
+}
+
+// Move implements storage.Adapter.
+func (d *Drive) Move(ctx context.Context, id, parentID string) (storage.File, error) {
+	now, err := d.Stat(ctx, id)
+	if err != nil || now.ParentID == parentID {
+		return now, err
+	}
+	root, err := d.root(ctx)
+	if err != nil {
+		return storage.File{}, err
+	}
+	return d.change(ctx, id, url.Values{
+		"addParents": {cmp.Or(parentID, root)}, "removeParents": {cmp.Or(now.ParentID, root)},
+	}, map[string]any{})
+}
+
+// Restore implements storage.Adapter.
+func (d *Drive) Restore(ctx context.Context, id string) (storage.File, error) {
+	return d.change(ctx, id, nil, map[string]any{"trashed": false})
+}
+
+// change updates a file and returns it as it is then.
+func (d *Drive) change(ctx context.Context, id string, query url.Values, change map[string]any) (storage.File, error) {
+	resp, err := d.patch(ctx, id, query, change)
 	if err != nil {
 		return storage.File{}, err
 	}
@@ -254,12 +294,12 @@ func (d *Drive) readFile(ctx context.Context, resp *http.Response) (storage.File
 	return f.toFile(root), err
 }
 
-func (d *Drive) patch(ctx context.Context, id string, change map[string]any) (*http.Response, error) {
+func (d *Drive) patch(ctx context.Context, id string, query url.Values, change map[string]any) (*http.Response, error) {
 	body, err := json.Marshal(change)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := d.do(ctx, http.MethodPatch, d.baseURL+filePath(id), body, jsonBody)
+	resp, err := d.do(ctx, http.MethodPatch, d.baseURL+filePath(id)+"&"+query.Encode(), body, jsonBody)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +321,7 @@ func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, int64, erro
 
 // Trash implements storage.Adapter.
 func (d *Drive) Trash(ctx context.Context, id string) error {
-	resp, err := d.patch(ctx, id, map[string]any{"trashed": true})
+	resp, err := d.patch(ctx, id, nil, map[string]any{"trashed": true})
 	if err == nil {
 		closeBody(resp)
 	}
