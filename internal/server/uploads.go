@@ -31,10 +31,12 @@ const (
 	// pieceTime is enough for a piece at 30 KB per second.
 	pieceTime = 5 * time.Minute
 
-	// partial is added to a file's name until its checksum was compared. So a
-	// file with its real name is a good copy, whatever Trove forgets, unless the
-	// owner renamed it by hand. Only files with this ending that the owner
-	// didn't touch may be moved to the trash by themselves.
+	// partial is added to a file's name until its checksum was compared. Until
+	// then its modified time is wrong too, see uncheckedTime. One rename sets
+	// both, so a file with the right name and time is a good copy, whatever
+	// Trove forgets and even if the owner removes the ending by hand. Only files
+	// with this ending that the owner didn't touch may be moved to the trash by
+	// themselves.
 	partial = ".trove-partial"
 
 	// uploadTime stays below the week after which Google forgets an upload.
@@ -122,7 +124,7 @@ func (s *server) beginUpload(ctx context.Context, u store.Upload, mimeType strin
 	}
 	u.ID = rand.Text()
 	u.Session, err = adapter.StartUpload(ctx, storage.NewFile{
-		Name: u.Name + partial, ParentID: u.FolderID, MIMEType: mimeType, Size: u.Size, Modified: u.Modified,
+		Name: u.Name + partial, ParentID: u.FolderID, MIMEType: mimeType, Size: u.Size, Modified: uncheckedTime(u),
 	})
 	if err != nil {
 		return progressJSON{}, err
@@ -320,7 +322,7 @@ func (s *server) finish(ctx context.Context, adapter storage.Adapter, u store.Up
 		}
 	}
 	// The owner may have renamed or edited it before it was compared.
-	untouched := file.Name == u.Name+partial && file.Modified.Equal(u.Modified)
+	untouched := isUntouched(u, file)
 	same, err := s.isSame(u, file, adapter.PieceSize())
 	switch {
 	case err != nil:
@@ -333,12 +335,25 @@ func (s *server) finish(ctx context.Context, adapter storage.Adapter, u store.Up
 	if file.SHA256 == "" { // says nothing about the copy, so it isn't damage
 		log.Printf("upload %s: stored without a checksum, compared the size only", u.ID)
 	}
-	if file.Name == u.Name+partial {
-		if file, err = adapter.Rename(ctx, id, u.Name, u.Modified); err != nil {
+	name := file.Name // the owner's choice, if it was renamed
+	if name == u.Name+partial {
+		name = u.Name
+	}
+	if name != file.Name || !file.Modified.Equal(u.Modified) {
+		if file, err = adapter.Rename(ctx, id, name, u.Modified); err != nil {
 			return err
 		}
 	}
 	return s.Store.FinishUpload(ctx, u, file)
+}
+
+// uncheckedTime is the modified time of a file that was not compared yet.
+func uncheckedTime(u store.Upload) time.Time { return u.Modified.Add(time.Second) }
+
+// isUntouched reports whether a file is still as Trove uploaded it, not compared
+// yet and not renamed or edited by the owner.
+func isUntouched(u store.Upload, file storage.File) bool {
+	return file.Name == u.Name+partial && file.Modified.Equal(uncheckedTime(u))
 }
 
 // isSame compares a stored file with what was sent.
@@ -371,7 +386,7 @@ func (s *server) cancelUpload(w http.ResponseWriter, r *http.Request) {
 		p, err := adapter.UploadProgress(r.Context(), u.Session, u.Size)
 		if err == nil && p.File != nil {
 			file, err := adapter.Stat(r.Context(), p.File.ID)
-			if err == nil && file.Name == u.Name+partial && file.Modified.Equal(u.Modified) {
+			if err == nil && isUntouched(u, file) {
 				_ = adapter.Trash(r.Context(), file.ID)
 			}
 		}

@@ -392,3 +392,40 @@ func TestOwnerTouchedAnUncheckedCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestRenamedUncheckedCopyIsNotUnchangedAfterASync(t *testing.T) {
+	for _, askFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ask first %v", askFirst), func(t *testing.T) {
+			b, google := openBrowser(t)
+			google.CorruptNext()
+			google.DropAfter(5)
+			id := b.start("a.txt", 5).ID
+			b.piece(id, 0, "hello")
+			google.Rename(google.IDs()[0], "a.txt")
+			wantSync(t, b.handler, b.cookie, "")
+			if askFirst {
+				b.want(b.call("GET", "/api/uploads/"+id, ""), progress{Status: http.StatusGone})
+			}
+			b.want(b.start("a.txt", 5), progress{})
+			b.want(b.start("a.txt", 5), progress{})
+			if google.InTrash(google.IDs()[0]) {
+				t.Fatal("the owner's file was moved to the trash")
+			}
+		})
+	}
+}
+
+func TestRenamedGoodCopyIsFinished(t *testing.T) {
+	b, google := openBrowser(t)
+	google.DropAfter(5)
+	id := b.start("a.txt", 5).ID
+	b.piece(id, 0, "hello")
+	google.Rename(google.IDs()[0], "a.txt")
+	b.want(b.call("GET", "/api/uploads/"+id, ""), progress{Received: 5, Done: true})
+	wantSync(t, b.handler, b.cookie, "")
+	again := b.start("a.txt", 5)
+	if !again.Done {
+		t.Fatal("a checked copy is uploaded again")
+	}
+	b.wantStored("hello")
+}
