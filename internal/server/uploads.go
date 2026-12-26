@@ -109,7 +109,7 @@ func (s *server) beginUpload(ctx context.Context, u store.Upload, mimeType strin
 	}
 
 	if u.AccountID == "" {
-		if u.AccountID, err = s.roomiest(ctx, u.Size); err != nil {
+		if u.AccountID, err = s.accountFor(ctx, u); err != nil {
 			return progressJSON{}, err
 		}
 	}
@@ -160,6 +160,27 @@ func (s *server) isUnchanged(ctx context.Context, u store.Upload) (bool, error) 
 		}
 	}
 	return false, nil
+}
+
+// accountFor puts a changed file where it is already, if there is space.
+func (s *server) accountFor(ctx context.Context, u store.Upload) (string, error) {
+	named, err := s.Store.FindNamed(ctx, u)
+	if err != nil {
+		return "", err
+	}
+	accounts, err := s.Store.Accounts(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, a := range accounts {
+		if len(named) == 1 && named[0].AccountID == a.ID {
+			space, err := s.space(ctx, a)
+			if err == nil && (space.Limit == 0 || space.Limit-space.Used >= u.Size) {
+				return a.ID, nil
+			}
+		}
+	}
+	return s.roomiest(ctx, u.Size)
 }
 
 // roomiest returns the account with the most free space.
@@ -287,6 +308,10 @@ func (s *server) settle(ctx context.Context, adapter storage.Adapter, u store.Up
 	if err == nil && p.File != nil {
 		err = s.finish(ctx, adapter, u, *p.File, fresh)
 		if err == nil {
+			// The new file is safe now. If this fails there are two with one name.
+			if err := s.setAside(ctx, adapter, u, p.File.ID); err != nil {
+				log.Printf("upload %s: set the older version aside: %v", u.ID, err)
+			}
 			return progressJSON{ID: u.ID, Received: u.Size, Done: true}, nil
 		}
 	} else if err == nil {

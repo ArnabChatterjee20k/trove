@@ -21,6 +21,7 @@ Design:
 - After the first full listing, only changes are requested from Drive.
 - Each file is stored whole in one account. Uploads go to the account I choose, or to one with enough free space.
 - Every file keeps ID, size, modified time and checksum. Google Docs/Sheets/Slides have no checksum and need exporting to download.
+- Uploading a changed file moves the previous one to an "Older versions" folder beside it, with its date in the name. Google's own versions would disappear after 30 days, and would replace the content before it was checked.
 - Unchanged means same path, size and modified time; the checksum is verified after every upload.
 - Trove only moves files to trash. It never deletes permanently.
 - Thumbnails come from Google when visible; nothing is saved.

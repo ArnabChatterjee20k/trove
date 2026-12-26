@@ -205,7 +205,11 @@ func (d *Drive) Stat(ctx context.Context, id string) (storage.File, error) {
 
 // Rename implements storage.Adapter.
 func (d *Drive) Rename(ctx context.Context, id, name string, modified time.Time) (storage.File, error) {
-	return d.change(ctx, id, nil, map[string]any{"name": name, "modifiedTime": modified.UTC().Format(time.RFC3339Nano)})
+	return d.change(ctx, id, nil, nameAndTime(name, modified))
+}
+
+func nameAndTime(name string, modified time.Time) map[string]any {
+	return map[string]any{"name": name, "modifiedTime": modified.UTC().Format(time.RFC3339Nano)}
 }
 
 // Move implements storage.Adapter.
@@ -214,13 +218,29 @@ func (d *Drive) Move(ctx context.Context, id, parentID string) (storage.File, er
 	if err != nil || now.ParentID == parentID {
 		return now, err
 	}
+	return d.move(ctx, now, parentID, map[string]any{})
+}
+
+// MoveAs implements storage.Adapter.
+func (d *Drive) MoveAs(ctx context.Context, id, parentID, name string, modified time.Time) (storage.File, error) {
+	now, err := d.Stat(ctx, id)
+	if err != nil {
+		return storage.File{}, err
+	}
+	if now.ParentID == parentID {
+		return d.Rename(ctx, id, name, modified)
+	}
+	return d.move(ctx, now, parentID, nameAndTime(name, modified))
+}
+
+func (d *Drive) move(ctx context.Context, now storage.File, parentID string, change map[string]any) (storage.File, error) {
 	root, err := d.root(ctx)
 	if err != nil {
 		return storage.File{}, err
 	}
-	return d.change(ctx, id, url.Values{
+	return d.change(ctx, now.ID, url.Values{
 		"addParents": {cmp.Or(parentID, root)}, "removeParents": {cmp.Or(now.ParentID, root)},
-	}, map[string]any{})
+	}, change)
 }
 
 // Restore implements storage.Adapter.
@@ -378,8 +398,23 @@ func (d *Drive) Versions(ctx context.Context, id string) ([]storage.Version, err
 		}
 		query.Set("pageToken", page.NextPageToken)
 	}
-	slices.Reverse(versions) // Google starts with the oldest
-	if len(versions) > 0 {
+	var file struct {
+		HeadRevisionID string `json:"headRevisionId"`
+	}
+	if err := d.getJSON(ctx, "/drive/v3/files/"+url.PathEscape(id), url.Values{"fields": {"headRevisionId"}}, &file); err != nil {
+		return nil, err
+	}
+	// Google's documentation promises no order.
+	isHead := func(v storage.Version) int {
+		if v.ID == file.HeadRevisionID {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(versions, func(a, b storage.Version) int {
+		return cmp.Or(isHead(a)-isHead(b), b.Modified.Compare(a.Modified))
+	})
+	if len(versions) > 0 && isHead(versions[0]) == 0 {
 		versions[0].Kept = true // the current content is never deleted
 	}
 	return versions, nil

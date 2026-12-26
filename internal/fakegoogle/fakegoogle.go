@@ -62,6 +62,7 @@ type Google struct {
 	accept        int  // how much of the next piece arrives before the connection drops; -1 is normal
 	late          bool // the next piece arrives after the next question about it
 	dropRename    bool
+	dropMove      bool
 	dropCreate    bool
 	loseFolders   bool
 	thumbnailLink string
@@ -307,6 +308,13 @@ func (g *Google) CutDownloads() {
 	g.cut = true
 }
 
+// DropMove makes the next move happen, but loses the answer.
+func (g *Google) DropMove() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.dropMove = true
+}
+
 // CutNext drops the connection halfway through the next download of a file.
 func (g *Google) CutNext(id string) {
 	g.mu.Lock()
@@ -523,6 +531,10 @@ func (g *Google) download(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(meta.MIMEType, "image/") {
 			meta.ThumbnailLink = cmp.Or(g.thumbnailLink, "http://"+r.Host+"/thumbnails/"+meta.ID)
 		}
+		if r.URL.Query().Get("fields") == "headRevisionId" {
+			writeJSON(w, map[string]string{"headRevisionId": fmt.Sprint("rev-", len(f.old))})
+			return
+		}
 		writeJSON(w, changedFile{meta, g.inTrash(f), true})
 	}
 }
@@ -579,8 +591,8 @@ func (g *Google) update(w http.ResponseWriter, r *http.Request) {
 		f.meta.Parents = []string{to}
 	}
 	g.changes = append(g.changes, f.meta.ID)
-	if g.dropRename {
-		g.dropRename = false
+	if g.dropRename || (g.dropMove && r.URL.Query().Get("addParents") != "") {
+		g.dropRename, g.dropMove = false, false
 		panic(http.ErrAbortHandler)
 	}
 	writeJSON(w, changedFile{f.meta, g.inTrash(f), true})

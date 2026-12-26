@@ -59,6 +59,8 @@ type Adapter interface {
 	// Move puts a file or folder into another folder. An empty parentID means
 	// the top folder.
 	Move(ctx context.Context, id, parentID string) (File, error)
+	// MoveAs is Move and Rename in one step: never only one of them.
+	MoveAs(ctx context.Context, id, parentID, name string, modified time.Time) (File, error)
 	// Restore takes a file out of the trash. It is ErrNotFound when the file
 	// stays there because its folder is in the trash.
 	Restore(ctx context.Context, id string) (File, error)

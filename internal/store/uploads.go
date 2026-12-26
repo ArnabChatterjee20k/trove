@@ -112,6 +112,13 @@ func (s *Store) FindFiles(ctx context.Context, like Upload) ([]StoredFile, error
 		like.AccountID, like.FolderID, like.Name, like.Size, like.Modified.UnixMilli())
 }
 
+// FindNamed returns the listed files with the same name and place, whatever is in
+// them. An empty AccountID matches every account.
+func (s *Store) FindNamed(ctx context.Context, like Upload) ([]StoredFile, error) {
+	return s.findFiles(ctx, `WHERE (account_id = ?1 OR ?1 = '') AND parent_id = ?2 AND name = ?3
+		AND NOT is_folder AND web_url = ''`, like.AccountID, like.FolderID, like.Name)
+}
+
 // RemoveFile takes a file off the list.
 func (s *Store) RemoveFile(ctx context.Context, accountID, id string) error {
 	_, err := s.db.ExecContext(ctx, "DELETE FROM files WHERE account_id = ? AND id = ?", accountID, id)
