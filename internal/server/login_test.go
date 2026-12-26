@@ -25,12 +25,12 @@ func start(t *testing.T) (http.Handler, *clock) {
 	return startAt(t, filepath.Join(t.TempDir(), "trove.db"), fakegoogle.New())
 }
 
-func startAt(t *testing.T, path string, fake *fakegoogle.Google) (http.Handler, *clock) {
+func startAt(t *testing.T, path string, fake http.Handler) (http.Handler, *clock) {
 	t.Helper()
 	return startWith(t, path, password, fake)
 }
 
-func startWith(t *testing.T, path, password string, fake *fakegoogle.Google) (http.Handler, *clock) {
+func startWith(t *testing.T, path, password string, fake http.Handler) (http.Handler, *clock) {
 	t.Helper()
 	data, err := store.Open(t.Context(), path, make([]byte, 32))
 	if err != nil {

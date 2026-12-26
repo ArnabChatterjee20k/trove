@@ -36,6 +36,9 @@ const (
 type Google struct {
 	Limit    int64
 	PageSize int
+	Email    string
+
+	id, accessToken, refreshToken string
 
 	mu           sync.Mutex
 	mux          *http.ServeMux
@@ -97,7 +100,7 @@ type failure struct {
 
 // New returns an empty account with 15 GB of space.
 func New() *Google {
-	g := &Google{Limit: 15 << 30, PageSize: 1000, uploads: map[string]*upload{}, codes: map[string]signIn{}, accept: -1, mux: http.NewServeMux()}
+	g := &Google{Limit: 15 << 30, PageSize: 1000, Email: Email, id: "account-1", accessToken: Token, refreshToken: RefreshToken, uploads: map[string]*upload{}, codes: map[string]signIn{}, accept: -1, mux: http.NewServeMux()}
 	g.mux.HandleFunc("GET /drive/v3/about", g.about)
 	g.mux.HandleFunc("GET /drive/v3/files", g.list)
 	g.mux.HandleFunc("GET /drive/v3/files/{id}", g.download)
@@ -121,7 +124,7 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.token(w, r)
 		return
 	}
-	if g.signedOut || g.expired || r.Header.Get("Authorization") != "Bearer "+Token {
+	if g.signedOut || g.expired || r.Header.Get("Authorization") != "Bearer "+g.accessToken {
 		writeError(w, http.StatusUnauthorized, "authError")
 		return
 	}
@@ -299,7 +302,7 @@ func (g *Google) ExpireUploads() {
 
 func (g *Google) about(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, map[string]any{
-		"user": map[string]string{"permissionId": "account-1", "emailAddress": Email},
+		"user": map[string]string{"permissionId": g.id, "emailAddress": g.Email},
 		"storageQuota": map[string]string{
 			"limit": strconv.FormatInt(g.Limit, 10),
 			"usage": strconv.FormatInt(g.used(), 10),
