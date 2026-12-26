@@ -32,8 +32,9 @@ const (
 	pieceTime = 5 * time.Minute
 
 	// partial is added to a file's name until its checksum was compared. So a
-	// file with its real name is always a good copy, whatever Trove forgets,
-	// and only files with this ending may be moved to the trash by themselves.
+	// file with its real name is a good copy, whatever Trove forgets, unless the
+	// owner renamed it by hand. Only files with this ending that the owner
+	// didn't touch may be moved to the trash by themselves.
 	partial = ".trove-partial"
 
 	// uploadTime stays below the week after which Google forgets an upload.
@@ -146,7 +147,7 @@ func (s *server) isUnchanged(ctx context.Context, u store.Upload) (bool, error) 
 			return false, err
 		}
 		now, err := adapter.Stat(ctx, f.ID)
-		if err == nil && now == f.File {
+		if err == nil && now.Name == u.Name && now.ParentID == u.FolderID && now.Size == u.Size && now.Modified.Equal(u.Modified) {
 			return true, nil
 		}
 		if errors.Is(err, storage.ErrNotFound) {
@@ -296,9 +297,6 @@ func (s *server) settle(ctx context.Context, adapter storage.Adapter, u store.Up
 	if errors.Is(err, storage.ErrSessionExpired) || errors.Is(err, storage.ErrNotFound) {
 		err = errRestart
 	}
-	if p.File != nil && (errors.Is(err, errRestart) || errors.Is(err, errDamaged)) { // it is in the trash
-		err = cmp.Or(s.Store.RemoveFile(ctx, u.AccountID, p.File.ID), err)
-	}
 	// After ErrFull another account can be chosen.
 	if errors.Is(err, errRestart) || errors.Is(err, errDamaged) || errors.Is(err, storage.ErrFull) {
 		err = cmp.Or(s.Store.RemoveUpload(ctx, u.ID), err)
@@ -308,35 +306,60 @@ func (s *server) settle(ctx context.Context, adapter storage.Adapter, u store.Up
 
 // finish compares the checksum and gives the file its real name.
 func (s *server) finish(ctx context.Context, adapter storage.Adapter, u store.Upload, file storage.File, fresh bool) (err error) {
+	id := file.ID
+	defer func() {
+		if errors.Is(err, storage.ErrNotFound) || errors.Is(err, errDamaged) { // it is in the trash
+			err = cmp.Or(s.Store.RemoveFile(ctx, u.AccountID, id), err)
+		}
+	}()
 	if !fresh || file.SHA256 == "" {
 		// A finished session keeps answering with its file, whatever happened
 		// to it since.
-		if file, err = adapter.Stat(ctx, file.ID); err != nil {
+		if file, err = adapter.Stat(ctx, id); err != nil {
 			return err
 		}
 	}
-	if file.Name != u.Name+partial { // compared and renamed before, but we never heard
-		return s.Store.FinishUpload(ctx, u, file)
-	}
-	state, err := hashAt(u, u.Size, adapter.PieceSize())
-	if err != nil {
-		return cmp.Or(adapter.Trash(ctx, file.ID), err)
-	}
-	sum, err := finishHash(state)
-	if err != nil {
+	// The owner may have renamed or edited it before it was compared.
+	untouched := file.Name == u.Name+partial && file.Modified.Equal(u.Modified)
+	same, err := s.isSame(u, file, adapter.PieceSize())
+	switch {
+	case err != nil:
 		return err
-	}
-	if file.Size != u.Size || (file.SHA256 != "" && file.SHA256 != sum) {
-		log.Printf("upload %s: sent %d bytes with checksum %s, stored %d with %s", u.ID, u.Size, sum, file.Size, file.SHA256)
-		return cmp.Or(adapter.Trash(ctx, file.ID), errDamaged)
+	case !same && untouched:
+		return cmp.Or(adapter.Trash(ctx, id), errDamaged)
+	case !same:
+		return errRestart
 	}
 	if file.SHA256 == "" { // says nothing about the copy, so it isn't damage
 		log.Printf("upload %s: stored without a checksum, compared the size only", u.ID)
 	}
-	if file, err = adapter.Rename(ctx, file.ID, u.Name, u.Modified); err != nil {
-		return err
+	if file.Name == u.Name+partial {
+		if file, err = adapter.Rename(ctx, id, u.Name, u.Modified); err != nil {
+			return err
+		}
 	}
 	return s.Store.FinishUpload(ctx, u, file)
+}
+
+// isSame compares a stored file with what was sent.
+func (s *server) isSame(u store.Upload, file storage.File, step int64) (bool, error) {
+	state, err := hashAt(u, u.Size, step)
+	if errors.Is(err, errRestart) { // pieces of different sizes got mixed up
+		log.Printf("upload %s: the checksum of what was sent is unknown", u.ID)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	sum, err := finishHash(state)
+	if err != nil {
+		return false, err
+	}
+	same := file.Size == u.Size && (file.SHA256 == "" || file.SHA256 == sum)
+	if !same {
+		log.Printf("upload %s: sent %d bytes with checksum %s, stored %d with %s", u.ID, u.Size, sum, file.Size, file.SHA256)
+	}
+	return same, nil
 }
 
 func (s *server) cancelUpload(w http.ResponseWriter, r *http.Request) {
@@ -348,7 +371,7 @@ func (s *server) cancelUpload(w http.ResponseWriter, r *http.Request) {
 		p, err := adapter.UploadProgress(r.Context(), u.Session, u.Size)
 		if err == nil && p.File != nil {
 			file, err := adapter.Stat(r.Context(), p.File.ID)
-			if err == nil && file.Name == u.Name+partial {
+			if err == nil && file.Name == u.Name+partial && file.Modified.Equal(u.Modified) {
 				_ = adapter.Trash(r.Context(), file.ID)
 			}
 		}

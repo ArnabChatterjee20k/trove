@@ -346,12 +346,49 @@ func TestEditedFileIsNeverTrashed(t *testing.T) {
 }
 
 func TestLostAnswerToTheRename(t *testing.T) {
-	b, google := openBrowser(t)
-	google.DropRename()
-	id := b.start("a.txt", 5).ID
-	b.want(b.piece(id, 0, "hello"), progress{Status: http.StatusServiceUnavailable})
-	wantSync(t, b.handler, b.cookie, "")
-	google.Replace(google.IDs()[0], []byte("HELLO")) // edited before we ask again
-	b.want(b.start("a.txt", 5), progress{Received: 5, Done: true})
-	b.wantStored("HELLO")
+	for _, edited := range []bool{false, true} {
+		t.Run(fmt.Sprintf("edited %v", edited), func(t *testing.T) {
+			b, google := openBrowser(t)
+			google.DropRename()
+			b.want(b.piece(b.start("a.txt", 5).ID, 0, "hello"), progress{Status: http.StatusServiceUnavailable})
+			wantSync(t, b.handler, b.cookie, "")
+			if !edited {
+				b.want(b.start("a.txt", 5), progress{Received: 5, Done: true})
+				b.wantStored("hello")
+				return
+			}
+			google.Replace(google.IDs()[0], []byte("HELLO"))
+			b.want(b.start("a.txt", 5), progress{}) // what was sent is no longer there
+			b.wantStored("HELLO")
+			wantSync(t, b.handler, b.cookie, "")
+			b.wantStored("HELLO")
+		})
+	}
+}
+
+func TestOwnerTouchedAnUncheckedCopy(t *testing.T) {
+	for name, touch := range map[string]func(g *fakegoogle.Google, id string){
+		"same name":  func(g *fakegoogle.Google, id string) { g.Rename(id, "a.txt") },
+		"other name": func(g *fakegoogle.Google, id string) { g.Rename(id, "b.txt") },
+		"edited":     func(g *fakegoogle.Google, id string) { g.Replace(id, []byte("mine!")) },
+	} {
+		for _, ask := range []string{"GET", "POST"} {
+			t.Run(name+" "+ask, func(t *testing.T) {
+				b, google := openBrowser(t)
+				google.CorruptNext()
+				google.DropAfter(5)
+				id := b.start("a.txt", 5).ID
+				b.piece(id, 0, "hello")
+				touch(google, google.IDs()[0])
+				if ask == "GET" {
+					b.want(b.call("GET", "/api/uploads/"+id, ""), progress{Status: http.StatusGone})
+				} else {
+					b.want(b.start("a.txt", 5), progress{})
+				}
+				if google.InTrash(google.IDs()[0]) {
+					t.Fatal("the owner's file was moved to the trash")
+				}
+			})
+		}
+	}
 }

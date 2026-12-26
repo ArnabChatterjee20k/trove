@@ -171,7 +171,10 @@ func (g *Google) add(meta metadata, content []byte) string {
 
 // Replace gives a file new content, as an edit on another device would.
 func (g *Google) Replace(id string, content []byte) {
-	g.change(id, func(f *file) { f.setContent(content) })
+	g.change(id, func(f *file) {
+		f.setContent(content)
+		f.meta.ModifiedTime = f.meta.ModifiedTime.Add(time.Hour)
+	})
 }
 
 // CutDownloads breaks the connection halfway through every download.
@@ -271,6 +274,13 @@ func (g *Google) IDs() []string {
 		ids[i] = f.meta.ID
 	}
 	return ids
+}
+
+// InTrash reports whether a file is in the trash.
+func (g *Google) InTrash(id string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.inTrash(g.find(id))
 }
 
 // CorruptNext damages the next piece on its way.
