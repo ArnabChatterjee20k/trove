@@ -348,7 +348,8 @@ func (s *server) finish(ctx context.Context, adapter storage.Adapter, u store.Up
 }
 
 // uncheckedTime is the modified time of a file that was not compared yet.
-func uncheckedTime(u store.Upload) time.Time { return u.Modified.Add(time.Second) }
+// The odd difference is one that two versions of a file are unlikely to have.
+func uncheckedTime(u store.Upload) time.Time { return u.Modified.Add(1234567 * time.Millisecond) }
 
 // isUntouched reports whether a file is still as Trove uploaded it, not compared
 // yet and not renamed or edited by the owner.

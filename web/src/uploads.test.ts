@@ -1,0 +1,130 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { Uploads } from "./uploads";
+
+const pieceSize = 4;
+
+/** A small stand-in for the server, with faults to order. */
+class Server {
+  stored = "";
+  starts = 0;
+  deleted = 0;
+  /** What to do with the next requests; "ok" when empty. */
+  faults: ("ok" | "busy" | "lost answer" | "offline" | "gone" | "full")[] = [];
+
+  fetch = async (path: string, init: RequestInit = {}) => {
+    init.signal?.throwIfAborted();
+    const fault = this.faults.shift() ?? "ok";
+    if (fault === "offline") throw new TypeError("network");
+    if (fault === "busy") return answer(503, { error: "Busy." });
+    if (fault === "full") return answer(507, { error: "No space." });
+    if (fault === "gone") {
+      this.stored = "";
+      return answer(410, { error: "Start again." });
+    }
+    if (init.method === "DELETE") {
+      this.deleted++;
+      return new Response(null, { status: 204 });
+    }
+    if (init.method === "POST") {
+      this.starts++;
+      this.size = JSON.parse(String(init.body)).size;
+    }
+    if (init.method === "PUT") {
+      expect(path).toBe(`/api/uploads/u?offset=${this.stored.length}`);
+      this.stored += await read(init.body as Blob);
+      if (fault === "lost answer") throw new TypeError("network");
+    }
+    return answer(200, {
+      id: "u",
+      received: this.stored.length,
+      done: init.method !== "POST" && this.stored.length === this.size,
+      pieceSize,
+    });
+  };
+
+  private size = 0;
+}
+
+function answer(status: number, body: object) {
+  return new Response(JSON.stringify(body), { status });
+}
+
+function read(blob: Blob): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsText(blob);
+  });
+}
+
+let server: Server;
+let uploads: Uploads;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  server = new Server();
+  vi.stubGlobal("fetch", server.fetch);
+  uploads = new Uploads();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function add(content: string) {
+  uploads.add([new File([content], "a.txt")], { accountId: "", folderId: "" });
+}
+
+/** Waits for a state, skipping pauses between attempts. */
+async function until(state: string) {
+  await vi.waitFor(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(uploads.list()[0]?.state).toBe(state);
+  });
+}
+
+test.each([
+  ["nothing goes wrong", []],
+  ["the server is busy", ["busy", "ok", "busy", "busy", "busy"]],
+  ["answers get lost", ["ok", "lost answer", "ok", "lost answer"]],
+  ["the network is gone for a while", ["ok", "offline", "offline", "offline"]],
+  ["the upload has to start again", ["ok", "ok", "gone"]],
+] as const)("arrives whole when %s", async (_, faults) => {
+  server.faults = [...faults];
+  add("0123456789");
+  await until("done");
+  expect(server.stored).toBe("0123456789");
+});
+
+test("sends an empty file", async () => {
+  add("");
+  await until("done");
+});
+
+test("a full account fails at once and can be retried", async () => {
+  server.faults = ["full"];
+  add("0123");
+  await until("failed");
+  expect(uploads.list()[0]?.problem).toBe("No space.");
+  expect(server.starts).toBe(0);
+  uploads.retry(1);
+  await until("done");
+  expect(uploads.list()[0]?.problem).toBeUndefined();
+});
+
+test("gives up when Google stays unreachable", async () => {
+  server.faults = Array(50).fill("busy");
+  add("0123");
+  await until("failed");
+});
+
+test("cancelling tells the server", async () => {
+  server.faults = ["ok", "busy"];
+  add("0123");
+  await vi.waitFor(() => expect(uploads.list()[0]?.state).toBe("retrying"));
+  uploads.cancel(1);
+  await vi.waitFor(() => expect(server.deleted).toBe(1));
+  expect(uploads.list()).toEqual([]);
+  expect(server.stored).toBe("");
+});

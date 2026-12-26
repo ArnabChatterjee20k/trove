@@ -4,6 +4,7 @@ import { ApiError, api, errorText } from "./api";
 import { Files } from "./Files";
 import { Login } from "./Login";
 import { Link, usePath } from "./router";
+import { UploadList } from "./UploadList";
 
 type Session =
   { state: "checking" | "out" | "in" } | { state: "failed"; problem: string };
@@ -55,6 +56,7 @@ export function App() {
       )}
       {session.state === "in" &&
         (path === "/accounts" ? <Accounts /> : <Files path={path} />)}
+      {session.state === "in" && <UploadList />}
     </main>
   );
 }
