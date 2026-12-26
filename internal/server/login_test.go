@@ -3,13 +3,16 @@ package server_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"trove/internal/fakegoogle"
 	"trove/internal/server"
+	"trove/internal/storage/gdrive"
 	"trove/internal/store"
 )
 
@@ -19,28 +22,36 @@ type clock struct{ now time.Time }
 
 func start(t *testing.T) (http.Handler, *clock) {
 	t.Helper()
-	return startAt(t, filepath.Join(t.TempDir(), "trove.db"))
+	return startAt(t, filepath.Join(t.TempDir(), "trove.db"), fakegoogle.New())
 }
 
-func startAt(t *testing.T, path string) (http.Handler, *clock) {
+func startAt(t *testing.T, path string, fake *fakegoogle.Google) (http.Handler, *clock) {
 	t.Helper()
-	return startWith(t, path, password)
+	return startWith(t, path, password, fake)
 }
 
-func startWith(t *testing.T, path, password string) (http.Handler, *clock) {
+func startWith(t *testing.T, path, password string, fake *fakegoogle.Google) (http.Handler, *clock) {
 	t.Helper()
-	data, err := store.Open(t.Context(), path)
+	data, err := store.Open(t.Context(), path, make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = data.Close() })
 	c := &clock{time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+	google := httptest.NewServer(fake)
+	t.Cleanup(google.Close)
 	return server.New(server.Config{
 		App: fstest.MapFS{
 			"index.html":    {Data: []byte("the app")},
 			"assets/app.js": {Data: []byte("code")},
 		},
 		Store: data, Password: password, Now: func() time.Time { return c.now },
+		PublicURL: &url.URL{Scheme: "http", Host: "example.com"},
+		Google: gdrive.NewProvider(gdrive.ProviderConfig{
+			ClientID: fakegoogle.ClientID, ClientSecret: fakegoogle.ClientSecret,
+			RedirectURL: "http://example.com/api/google/callback", FakeURL: google.URL,
+			Now: func() time.Time { return c.now },
+		}),
 	}), c
 }
 
@@ -76,13 +87,13 @@ func wantStatus(t *testing.T, resp *http.Response, want int) {
 
 func TestLoginSurvivesRestartAndExpires(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "trove.db")
-	first, _ := startAt(t, path)
+	first, _ := startAt(t, path, fakegoogle.New())
 	cookie := login(t, first)
 	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
 		t.Fatalf("unsafe cookie: %v", cookie)
 	}
 
-	restarted, c := startAt(t, path)
+	restarted, c := startAt(t, path, fakegoogle.New())
 	wantStatus(t, send(restarted, "GET", "/api/session", "", cookie), http.StatusNoContent)
 	wantStatus(t, send(restarted, "GET", "/api/unknown", "", cookie), http.StatusNotFound)
 	c.now = c.now.Add(30 * 24 * time.Hour)
@@ -91,10 +102,10 @@ func TestLoginSurvivesRestartAndExpires(t *testing.T) {
 
 func TestNewPasswordEndsOldLogins(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "trove.db")
-	before, _ := startWith(t, path, "old-password")
+	before, _ := startWith(t, path, "old-password", fakegoogle.New())
 	resp := tryPassword(before, "old-password")
 	wantStatus(t, resp, http.StatusNoContent)
-	after, _ := startWith(t, path, "new-password")
+	after, _ := startWith(t, path, "new-password", fakegoogle.New())
 	wantStatus(t, send(after, "GET", "/api/session", "", resp.Cookies()[0]), http.StatusUnauthorized)
 }
 

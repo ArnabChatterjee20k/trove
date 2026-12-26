@@ -3,6 +3,8 @@ package store
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"database/sql"
 	"fmt"
 	"net/url"
@@ -17,13 +19,30 @@ var migrations = []string{
 		token_hash BLOB PRIMARY KEY,
 		expires_at INTEGER NOT NULL
 	) STRICT`,
+	`CREATE TABLE accounts (
+		id TEXT PRIMARY KEY,
+		email TEXT NOT NULL,
+		secret BLOB NOT NULL
+	) STRICT`,
 }
 
 // Store is an open database.
-type Store struct{ db *sql.DB }
+type Store struct {
+	db     *sql.DB
+	cipher cipher.AEAD
+}
 
 // Open opens the database at path, creating or upgrading it when needed.
-func Open(ctx context.Context, path string) (*Store, error) {
+// The 32-byte key encrypts account secrets.
+func Open(ctx context.Context, path string, key []byte) (*Store, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil, err
+	}
 	dsn := url.URL{Scheme: "file", Opaque: url.PathEscape(path), RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
@@ -34,7 +53,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open database %s: %w", path, err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, cipher: aead}, nil
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {

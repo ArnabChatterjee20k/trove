@@ -56,7 +56,7 @@ step web-test web test
 finish
 step web-build web build
 finish
-step go-build env CGO_ENABLED=0 go build -trimpath -o bin/trove ./cmd/trove
+step go-build env CGO_ENABLED=0 go build -trimpath -o bin/ ./cmd/...
 finish
 step e2e web e2e
 finish

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"time"
 
+	"trove/internal/storage"
 	"trove/internal/store"
 )
 
@@ -18,11 +20,17 @@ type Config struct {
 	Store    *store.Store
 	Password string
 	Now      func() time.Time
+	// Google is nil until its client ID and secret are set.
+	Google storage.Provider
+	// PublicURL is the only address Google may return to after a sign-in.
+	PublicURL *url.URL
 }
 
 type server struct {
 	Config
-	guard guard
+	guard    guard
+	signIns  signIns
+	adapters adapters
 }
 
 // New serves the API under /api and the web app everywhere else.
@@ -34,10 +42,14 @@ func New(config Config) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	private.HandleFunc("GET /api/accounts", s.listAccounts)
+	private.HandleFunc("DELETE /api/accounts/{id}", s.disconnect)
+	private.HandleFunc("POST /api/google/connect", s.startSignIn)
+	private.HandleFunc("GET /api/google/callback", s.finishSignIn)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		writeJSON(w, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
@@ -73,4 +85,9 @@ func secure(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)
 	})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
 }
