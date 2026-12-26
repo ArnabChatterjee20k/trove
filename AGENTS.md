@@ -6,6 +6,7 @@ Commands: `make setup` once, `make check-fast` while working, `make check` befor
 Layout:
 - `cmd/trove`: starts the server
 - `internal/server`: API under `/api`, serves the web app
+- `internal/store`: SQLite, our own data (not files)
 - `internal/storage`: the `Adapter` interface; `storagetest` is the test suite every adapter must pass
 - `internal/storage/gdrive`: Google Drive adapter, our own HTTP client
 - `internal/fakegoogle`: in-memory Google API for tests
@@ -18,8 +19,9 @@ Rules:
 - Upload sessions and tokens are secrets: never log them, never send them to the browser.
 - The web app never stores images or file content.
 - New Drive behaviour goes into `fakegoogle` first, following Google's docs, not our client.
+- New API routes go on the `private` mux, which requires a login.
 - Pull requests: about 300 lines, with what, why and proof.
 
 Never: secrets in git, force-push, real accounts in tests or CI.
 
-Done means: see "Done" in HANDOFF.md. State: PLAN.md and STATUS.md.
+Work through the loop in HANDOFF.md, one task at a time; its "Done" list applies. State: PLAN.md and STATUS.md.

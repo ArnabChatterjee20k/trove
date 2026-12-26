@@ -7,18 +7,43 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
+
+	"trove/internal/store"
 )
 
-// New serves the API under /api and the built web app everywhere else.
-func New(app fs.FS) http.Handler {
+// Config is what the server needs to run.
+type Config struct {
+	App      fs.FS // the built web app
+	Store    *store.Store
+	Password string
+	Now      func() time.Time
+}
+
+type server struct {
+	Config
+	guard guard
+}
+
+// New serves the API under /api and the web app everywhere else.
+func New(config Config) http.Handler {
+	s := &server{Config: config}
+
+	private := http.NewServeMux()
+	private.HandleFunc("GET /api/session", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("/api/", http.NotFound)
-	mux.Handle("/", webApp(app))
-	return secure(mux)
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/logout", s.logout)
+	mux.Handle("/api/", s.loggedIn(private))
+	mux.Handle("/", webApp(config.App))
+	return secure(http.NewCrossOriginProtection().Handler(mux))
 }
 
 // webApp serves files, and index.html for addresses that belong to the app's
