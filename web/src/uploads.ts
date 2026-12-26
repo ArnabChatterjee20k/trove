@@ -25,7 +25,13 @@ interface Progress {
   pieceSize?: number;
 }
 
-const atOnce = 2;
+/** Finds out where a file goes, making its folders if needed. */
+type Resolve = () => Promise<Target>;
+
+// Files the computer makes for itself in every folder.
+const clutter = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
+
+const atOnce = 3;
 const maxFailures = 8;
 const maxStarts = 3;
 
@@ -34,7 +40,7 @@ export class Uploads {
   #uploads: readonly Upload[] = [];
   #work = new Map<
     number,
-    { file: File; target: Target; stop: AbortController }
+    { file: File; resolve: Resolve; stop: AbortController }
   >();
   #listeners = new Set<() => void>();
   #running = 0;
@@ -49,13 +55,27 @@ export class Uploads {
     };
   };
 
-  add(files: Iterable<File>, target: Target) {
-    const added = [...files].map((file): Upload => {
+  /** Files from a chosen folder keep their folders inside the target. */
+  add(chosen: Iterable<File>, target: Target) {
+    const files = [...chosen].filter(
+      (file) => !file.webkitRelativePath || !clutter.has(file.name),
+    );
+    const folders = new Folders(
+      target,
+      files.reduce((sum, file) => sum + file.size, 0),
+    );
+    const added = files.map((file): Upload => {
       const id = ++this.#lastId;
-      this.#work.set(id, { file, target, stop: new AbortController() });
+      // Old browsers don't have the path at all.
+      const path = (file.webkitRelativePath || "").split("/").slice(0, -1);
+      this.#work.set(id, {
+        file,
+        resolve: () => folders.find(path),
+        stop: new AbortController(),
+      });
       return {
         id,
-        name: file.name,
+        name: file.webkitRelativePath || file.name,
         size: file.size,
         sent: 0,
         state: "waiting",
@@ -74,6 +94,12 @@ export class Uploads {
     this.#work.get(id)?.stop.abort();
     this.#work.delete(id);
     this.#set(this.#uploads.filter((upload) => upload.id !== id));
+  }
+
+  cancelAll() {
+    const active = this.#uploads.filter(isActive);
+    this.#set(this.#uploads.filter((upload) => !isActive(upload)));
+    for (const { id } of active) this.cancel(id);
   }
 
   clearFinished() {
@@ -116,9 +142,9 @@ export class Uploads {
   async #run(id: number) {
     const work = this.#work.get(id);
     if (!work) return;
-    const { file, target, stop } = work;
+    const { file, resolve, stop } = work;
     try {
-      const { unchanged } = await send(file, target, stop.signal, (change) =>
+      const { unchanged } = await send(file, resolve, stop.signal, (change) =>
         this.#update(id, change),
       );
       this.#work.delete(id);
@@ -133,6 +159,49 @@ export class Uploads {
   }
 }
 
+/** The folders of one upload. Each is made once, when a file first needs it. */
+class Folders {
+  #top: Target;
+  #size: number;
+  #found = new Map<string, Promise<Target>>();
+
+  constructor(top: Target, size: number) {
+    this.#top = top;
+    this.#size = size;
+  }
+
+  find(path: readonly string[]): Promise<Target> {
+    if (path.length === 0) return Promise.resolve(this.#top);
+    const key = path.join("/");
+    const known = this.#found.get(key);
+    if (known) return known;
+    const found = this.#make(path);
+    this.#found.set(key, found);
+    found.catch(() => this.#found.delete(key)); // so trying again helps
+    return found;
+  }
+
+  async #make(path: readonly string[]): Promise<Target> {
+    // A folder made on another device must be found, not made twice.
+    if (path.length === 1) await api("/sync", { method: "POST" });
+    const parent = await this.find(path.slice(0, -1));
+    return makeFolder(parent, path.at(-1) ?? "", this.#size);
+  }
+}
+
+/** Makes a folder, or finds the one that is already there. */
+export async function makeFolder(
+  { accountId, folderId }: Target,
+  name: string,
+  size = 0,
+): Promise<Target> {
+  const folder: { accountId: string; id: string } = await json("/folders", {
+    method: "POST",
+    body: JSON.stringify({ accountId, parentId: folderId, name, size }),
+  });
+  return { accountId: folder.accountId, folderId: folder.id };
+}
+
 export function isActive({ state }: Upload): boolean {
   return state === "waiting" || state === "sending" || state === "retrying";
 }
@@ -140,7 +209,7 @@ export function isActive({ state }: Upload): boolean {
 /** Sends one file. The server says what arrived; this only follows. */
 async function send(
   file: File,
-  target: Target,
+  resolve: Resolve,
   signal: AbortSignal,
   report: (change: Pick<Upload, "state"> & { sent?: number }) => void,
 ): Promise<Progress> {
@@ -161,6 +230,8 @@ async function send(
     try {
       while (!upload) {
         try {
+          const target = await resolve();
+          signal.throwIfAborted();
           upload = await call("/uploads", {
             method: "POST",
             body: JSON.stringify({
@@ -217,7 +288,9 @@ async function send(
   }
 }
 
-async function call(path: string, init: RequestInit): Promise<Progress> {
+const call = json<Progress>;
+
+async function json<T>(path: string, init: RequestInit): Promise<T> {
   const response = await api(path, init);
   try {
     return await response.json();
