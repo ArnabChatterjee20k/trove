@@ -42,7 +42,7 @@ func (g *Google) signIn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid_request", http.StatusBadRequest)
 		return
 	}
-	code := g.newID("code")
+	code := g.newID(g.id + "-code")
 	g.codes[code] = signIn{q.Get("redirect_uri"), q.Get("code_challenge")}
 	g.signedOut = false
 	back.RawQuery = url.Values{"code": {code}, "state": {q.Get("state")}}.Encode()
@@ -59,7 +59,7 @@ func (g *Google) token(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusUnauthorized, "invalid_client")
 		return
 	}
-	answer := map[string]any{"access_token": Token, "expires_in": 3599, "scope": driveScope, "token_type": "Bearer"}
+	answer := map[string]any{"access_token": g.accessToken, "expires_in": 3599, "scope": driveScope, "token_type": "Bearer"}
 	switch r.PostFormValue("grant_type") {
 	case "authorization_code":
 		s, ok := g.codes[r.PostFormValue("code")]
@@ -69,9 +69,9 @@ func (g *Google) token(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		delete(g.codes, r.PostFormValue("code"))
-		answer["refresh_token"] = RefreshToken
+		answer["refresh_token"] = g.refreshToken
 	case "refresh_token":
-		if g.signedOut || r.PostFormValue("refresh_token") != RefreshToken {
+		if g.signedOut || r.PostFormValue("refresh_token") != g.refreshToken {
 			fail(http.StatusBadRequest, "invalid_grant")
 			return
 		}
