@@ -17,7 +17,9 @@ Rules:
 - Only `gdrive` knows about Google. Everything else uses `storage.Adapter`.
 - File content never touches the server's disk: no `ParseMultipartForm`, no temp files.
 - Move files to trash only. Never call Drive's permanent delete.
-- Upload sessions and tokens are secrets: never log them, never send them to the browser.
+- Upload sessions and tokens are secrets: never log them, never send them to the browser. The store encrypts them.
+- The saved file list can be out of date. Before telling the owner a file is safe, ask the storage (`Stat`).
+- Uploads are named `….trove-partial`, with a modified time one second off, until their checksum matched. One rename sets both. Only files with that ending that the owner didn't edit may be trashed without asking.
 - The web app never stores images or file content.
 - New Drive behaviour goes into `fakegoogle` first, following Google's docs, not our client.
 - New API routes go on the `private` mux, which requires a login.

@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"trove/internal/storage"
@@ -32,12 +31,15 @@ type server struct {
 	guard    guard
 	signIns  signIns
 	adapters adapters
-	syncs    sync.Map // account ID to its *sync.Mutex
+	syncs    locks         // by account ID
+	uploads  locks         // by upload ID
+	starts   locks         // by the file being uploaded
+	pieces   chan struct{} // limits how many pieces are in memory
 }
 
 // New serves the API under /api and the web app everywhere else.
 func New(config Config) http.Handler {
-	s := &server{Config: config}
+	s := &server{Config: config, pieces: make(chan struct{}, maxPieces)}
 
 	private := http.NewServeMux()
 	private.HandleFunc("GET /api/session", func(w http.ResponseWriter, _ *http.Request) {
@@ -48,6 +50,10 @@ func New(config Config) http.Handler {
 	private.HandleFunc("DELETE /api/accounts/{id}", s.disconnect)
 	private.HandleFunc("GET /api/accounts/{account}/files/{file}/content", s.download)
 	private.HandleFunc("GET /api/files", s.listFiles)
+	private.HandleFunc("POST /api/uploads", s.startUpload)
+	private.HandleFunc("GET /api/uploads/{id}", s.uploadProgress)
+	private.HandleFunc("PUT /api/uploads/{id}", s.uploadPiece)
+	private.HandleFunc("DELETE /api/uploads/{id}", s.cancelUpload)
 	private.HandleFunc("POST /api/sync", s.sync)
 	private.HandleFunc("POST /api/google/connect", s.startSignIn)
 	private.HandleFunc("GET /api/google/callback", s.finishSignIn)

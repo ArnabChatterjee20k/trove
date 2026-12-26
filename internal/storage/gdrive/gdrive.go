@@ -168,6 +168,61 @@ func (d *Drive) root(ctx context.Context) (string, error) {
 	return d.rootID, nil
 }
 
+// Stat implements storage.Adapter.
+func (d *Drive) Stat(ctx context.Context, id string) (storage.File, error) {
+	resp, err := d.get(ctx, filePath(id))
+	if err != nil {
+		return storage.File{}, err
+	}
+	return d.readFile(ctx, resp)
+}
+
+// Rename implements storage.Adapter.
+func (d *Drive) Rename(ctx context.Context, id, name string, modified time.Time) (storage.File, error) {
+	resp, err := d.patch(ctx, id, map[string]any{"name": name, "modifiedTime": modified.UTC().Format(time.RFC3339Nano)})
+	if err != nil {
+		return storage.File{}, err
+	}
+	return d.readFile(ctx, resp)
+}
+
+func filePath(id string) string {
+	return "/drive/v3/files/" + url.PathEscape(id) + "?" + url.Values{"fields": {"trashed," + fileFields}}.Encode()
+}
+
+// readFile reads the answer to a request for filePath.
+func (d *Drive) readFile(ctx context.Context, resp *http.Response) (storage.File, error) {
+	defer closeBody(resp)
+	var f struct {
+		fileJSON
+		Trashed bool `json:"trashed"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&f); err != nil {
+		return storage.File{}, fmt.Errorf("gdrive: read file: %w", err)
+	}
+	if f.Trashed {
+		return storage.File{}, storage.ErrNotFound
+	}
+	root, err := d.root(ctx)
+	return f.toFile(root), err
+}
+
+func (d *Drive) patch(ctx context.Context, id string, change map[string]any) (*http.Response, error) {
+	body, err := json.Marshal(change)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := d.do(ctx, http.MethodPatch, d.baseURL+filePath(id), body, http.Header{"Content-Type": {"application/json; charset=UTF-8"}})
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer closeBody(resp)
+		return nil, apiError(resp)
+	}
+	return resp, nil
+}
+
 // Open implements storage.Adapter.
 func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, int64, error) {
 	resp, err := d.get(ctx, "/drive/v3/files/"+url.PathEscape(id)+"?alt=media")
@@ -175,6 +230,15 @@ func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, int64, erro
 		return nil, 0, err
 	}
 	return resp.Body, resp.ContentLength, nil
+}
+
+// Trash implements storage.Adapter.
+func (d *Drive) Trash(ctx context.Context, id string) error {
+	resp, err := d.patch(ctx, id, map[string]any{"trashed": true})
+	if err == nil {
+		closeBody(resp)
+	}
+	return err
 }
 
 // StartUpload implements storage.Adapter. The session is a secret URL: anyone
@@ -252,11 +316,13 @@ func (d *Drive) putPiece(ctx context.Context, session, contentRange string, piec
 		}
 		file := f.toFile(root)
 		return storage.Progress{Received: file.Size, File: &file}, nil
-	case http.StatusNotFound, http.StatusGone:
-		return storage.Progress{}, storage.ErrSessionExpired
-	default:
-		return storage.Progress{}, apiError(resp)
 	}
+	err = apiError(resp)
+	// A session that is refused stays refused, unless the reason is known.
+	if e := (statusError{}); errors.Is(err, storage.ErrNotFound) || (errors.As(err, &e) && e.status < 500) {
+		return storage.Progress{}, storage.ErrSessionExpired
+	}
+	return storage.Progress{}, err
 }
 
 // receivedBytes reads a header like "bytes=0-524287". No header means nothing arrived.

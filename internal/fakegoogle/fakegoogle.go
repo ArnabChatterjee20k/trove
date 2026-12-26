@@ -48,10 +48,14 @@ type Google struct {
 	oldestCursor int
 	cut          bool
 
-	codes     map[string]signIn
-	signedOut bool
-	expired   bool // the access token
-	refreshes int
+	codes      map[string]signIn
+	signedOut  bool
+	accept     int  // how much of the next piece arrives before the connection drops; -1 is normal
+	late       bool // the next piece arrives after the next question about it
+	dropRename bool
+	corrupt    bool // changes the next byte that arrives
+	expired    bool // the access token
+	refreshes  int
 }
 
 type file struct {
@@ -71,10 +75,17 @@ type metadata struct {
 	WebViewLink    string    `json:"webViewLink,omitempty"`
 }
 
+type changedFile struct {
+	metadata
+	Trashed   bool `json:"trashed"`
+	OwnedByMe bool `json:"ownedByMe"`
+}
+
 type upload struct {
 	meta    metadata
 	total   int64
 	content []byte
+	late    []byte
 	done    *file
 }
 
@@ -86,12 +97,13 @@ type failure struct {
 
 // New returns an empty account with 15 GB of space.
 func New() *Google {
-	g := &Google{Limit: 15 << 30, PageSize: 1000, uploads: map[string]*upload{}, codes: map[string]signIn{}, mux: http.NewServeMux()}
+	g := &Google{Limit: 15 << 30, PageSize: 1000, uploads: map[string]*upload{}, codes: map[string]signIn{}, accept: -1, mux: http.NewServeMux()}
 	g.mux.HandleFunc("GET /drive/v3/about", g.about)
 	g.mux.HandleFunc("GET /drive/v3/files", g.list)
 	g.mux.HandleFunc("GET /drive/v3/files/{id}", g.download)
 	g.mux.HandleFunc("GET /drive/v3/changes/startPageToken", g.cursor)
 	g.mux.HandleFunc("GET /drive/v3/changes", g.listChanges)
+	g.mux.HandleFunc("PATCH /drive/v3/files/{id}", g.update)
 	g.mux.HandleFunc("POST /upload/drive/v3/files", g.startUpload)
 	g.mux.HandleFunc("PUT /upload/drive/v3/files", g.uploadPiece)
 	return g
@@ -159,7 +171,10 @@ func (g *Google) add(meta metadata, content []byte) string {
 
 // Replace gives a file new content, as an edit on another device would.
 func (g *Google) Replace(id string, content []byte) {
-	g.change(id, func(f *file) { f.content = content })
+	g.change(id, func(f *file) {
+		f.setContent(content)
+		f.meta.ModifiedTime = f.meta.ModifiedTime.Add(time.Hour)
+	})
 }
 
 // CutDownloads breaks the connection halfway through every download.
@@ -228,6 +243,53 @@ func (g *Google) FailNext(times, status int, reason string) {
 	g.fail = &failure{times, status, reason}
 }
 
+// DropAfter breaks the connection when this much of the next piece has arrived.
+func (g *Google) DropAfter(size int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.accept = size
+}
+
+// DelayNext drops the connection, and lets the piece arrive only after Google
+// was asked about it once.
+func (g *Google) DelayNext() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.late = true
+}
+
+// DropRename renames the next file but loses the answer.
+func (g *Google) DropRename() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.dropRename = true
+}
+
+// IDs returns every file ever stored, oldest first.
+func (g *Google) IDs() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ids := make([]string, len(g.files))
+	for i, f := range g.files {
+		ids[i] = f.meta.ID
+	}
+	return ids
+}
+
+// InTrash reports whether a file is in the trash.
+func (g *Google) InTrash(id string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.inTrash(g.find(id))
+}
+
+// CorruptNext damages the next piece on its way.
+func (g *Google) CorruptNext() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.corrupt = true
+}
+
 // ExpireUploads forgets every unfinished upload.
 func (g *Google) ExpireUploads() {
 	g.mu.Lock()
@@ -294,7 +356,7 @@ func (g *Google) download(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = w.Write(f.content)
 	default:
-		writeJSON(w, f.meta)
+		writeJSON(w, changedFile{f.meta, g.inTrash(f), true})
 	}
 }
 
@@ -310,11 +372,6 @@ func (g *Google) listChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	end := min(start+g.PageSize, len(g.changes))
-	type changedFile struct {
-		metadata
-		Trashed   bool `json:"trashed"`
-		OwnedByMe bool `json:"ownedByMe"`
-	}
 	changes := []map[string]any{}
 	for _, id := range g.changes[start:end] {
 		if f := g.find(id); f != nil {
@@ -330,6 +387,29 @@ func (g *Google) listChanges(w http.ResponseWriter, r *http.Request) {
 		answer["newStartPageToken"] = strconv.Itoa(end)
 	}
 	writeJSON(w, answer)
+}
+
+func (g *Google) update(w http.ResponseWriter, r *http.Request) {
+	f := g.find(r.PathValue("id"))
+	if f == nil {
+		writeError(w, http.StatusNotFound, "notFound")
+		return
+	}
+	change := struct {
+		Trashed      *bool      `json:"trashed"`
+		Name         *string    `json:"name"`
+		ModifiedTime *time.Time `json:"modifiedTime"`
+	}{&f.trashed, &f.meta.Name, &f.meta.ModifiedTime}
+	if err := json.NewDecoder(r.Body).Decode(&change); err != nil {
+		writeError(w, http.StatusBadRequest, "badRequest")
+		return
+	}
+	g.changes = append(g.changes, f.meta.ID)
+	if g.dropRename {
+		g.dropRename = false
+		panic(http.ErrAbortHandler)
+	}
+	writeJSON(w, changedFile{f.meta, g.inTrash(f), true})
 }
 
 func (g *Google) startUpload(w http.ResponseWriter, r *http.Request) {
@@ -358,6 +438,12 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	defer func() {
+		if len(piece) == 0 {
+			u.content, u.late = append(u.content, u.late...), nil
+		}
+	}()
+	dropped := false
 	contentRange := r.Header.Get("Content-Range")
 	if contentRange != fmt.Sprintf("bytes */%d", u.total) {
 		start := int64(len(u.content))
@@ -367,7 +453,26 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "badRequest")
 			return
 		}
+		if g.corrupt && len(piece) > 0 {
+			piece[0]++
+			g.corrupt = false
+		}
+		if g.late {
+			g.late, u.late = false, piece
+			panic(http.ErrAbortHandler)
+		}
+		if g.accept >= 0 {
+			piece = piece[:min(g.accept, len(piece))]
+			g.accept = -1
+			dropped = true
+		}
 		u.content = append(u.content, piece...)
+	}
+	if received := int64(len(u.content)); received == u.total && u.done == nil {
+		u.done = g.store(u.meta, u.content)
+	}
+	if dropped {
+		panic(http.ErrAbortHandler)
 	}
 	if received := int64(len(u.content)); received < u.total {
 		if received > 0 {
@@ -376,26 +481,28 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusPermanentRedirect)
 		return
 	}
-	if u.done == nil {
-		u.done = g.store(u.meta, u.content)
-	}
 	writeJSON(w, u.done.meta)
 }
 
 func (g *Google) store(meta metadata, content []byte) *file {
-	sum := sha256.Sum256(content)
 	meta.ID = g.newID("file")
-	if !strings.HasPrefix(meta.MIMEType, "application/vnd.google-apps.") {
-		meta.Size = strconv.Itoa(len(content))
-		meta.SHA256Checksum = hex.EncodeToString(sum[:])
-	}
 	if len(meta.Parents) == 0 {
 		meta.Parents = []string{RootID}
 	}
-	f := &file{meta: meta, content: content}
+	f := &file{meta: meta}
+	f.setContent(content)
 	g.files = append(g.files, f)
 	g.changes = append(g.changes, meta.ID)
 	return f
+}
+
+func (f *file) setContent(content []byte) {
+	f.content = content
+	if !strings.HasPrefix(f.meta.MIMEType, "application/vnd.google-apps.") {
+		sum := sha256.Sum256(content)
+		f.meta.Size = strconv.Itoa(len(content))
+		f.meta.SHA256Checksum = hex.EncodeToString(sum[:])
+	}
 }
 
 func (g *Google) used() int64 {

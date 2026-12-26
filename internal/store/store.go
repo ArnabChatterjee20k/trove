@@ -41,6 +41,20 @@ var migrations = []string{
 	CREATE INDEX files_by_parent ON files (account_id, parent_id)`,
 	`ALTER TABLE files ADD COLUMN web_url TEXT NOT NULL DEFAULT '';
 	UPDATE accounts SET listed_at = 0`,
+	`CREATE TABLE uploads (
+		id TEXT PRIMARY KEY,
+		account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+		folder_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		size INTEGER NOT NULL,
+		modified INTEGER NOT NULL, -- milliseconds
+		session BLOB NOT NULL,
+		started_at INTEGER NOT NULL,
+		received INTEGER NOT NULL DEFAULT 0,
+		unanswered INTEGER NOT NULL DEFAULT 0,
+		hashed_from INTEGER NOT NULL DEFAULT 0,
+		hashes BLOB NOT NULL
+	) STRICT`,
 }
 
 // Store is an open database.
