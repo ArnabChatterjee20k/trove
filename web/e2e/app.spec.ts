@@ -77,6 +77,20 @@ test("look at a picture and a text file", async ({ page }) => {
   await expect(viewer).toBeHidden();
 });
 
+test("closing a picture stops loading it", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Trip to Goa" }).click();
+  await page.route("**/preview?*", () => {}); // never answers
+  await Promise.all([
+    page.waitForRequest("**/preview?*"),
+    page.getByRole("link", { name: "beach 1.png" }).click(),
+  ]);
+  await Promise.all([
+    page.waitForEvent("requestfailed", { timeout: 5000 }),
+    page.getByRole("dialog").getByRole("button", { name: "Close" }).click(),
+  ]);
+});
+
 test("browse folders and download a file", async ({ page }) => {
   await login(page);
   await expect(page.getByRole("link", { name: "Budget" })).toHaveAttribute(

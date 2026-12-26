@@ -7,21 +7,24 @@ export function Viewer({ file, onClose }: { file: File; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [broken, setBroken] = useState(false);
 
-  useEffect(() => {
-    const shown = dialog.current;
-    shown?.showModal();
-    return () => {
-      // Without this a browser can go on loading a video that is gone.
-      const player = shown?.querySelector<HTMLMediaElement>("video, audio");
-      player?.removeAttribute("src");
-      player?.load();
-    };
-  }, []);
+  const src = `${fileAddress(file)}/preview?v=${encodeURIComponent(file.modified)}`;
 
-  const shared = {
-    src: `${fileAddress(file)}/preview?v=${encodeURIComponent(file.modified)}`,
-    onError: () => setBroken(true),
-  };
+  useEffect(() => {
+    dialog.current?.showModal();
+    const shown = dialog.current?.querySelector<
+      HTMLImageElement | HTMLMediaElement
+    >("img, video, audio");
+    if (!shown) return;
+    shown.src = src;
+    return () => {
+      // Without this a browser goes on loading what is no longer there, and a
+      // few of those keep everything else waiting.
+      shown.removeAttribute("src");
+      if (shown instanceof HTMLMediaElement) shown.load();
+    };
+  }, [src]);
+
+  const showProblem = () => setBroken(true);
   return (
     <dialog
       ref={dialog}
@@ -43,12 +46,16 @@ export function Viewer({ file, onClose }: { file: File; onClose: () => void }) {
           This browser can't show the file. Try downloading it.
         </p>
       )}
-      {!broken && file.preview === "image" && <img alt="" {...shared} />}
+      {!broken && file.preview === "image" && (
+        <img alt="" onError={showProblem} />
+      )}
       {!broken && file.preview === "video" && (
-        <video controls autoPlay playsInline {...shared} />
+        // biome-ignore lint/a11y/useMediaCaption: the owner's own files have none
+        <video controls autoPlay playsInline onError={showProblem} />
       )}
       {!broken && file.preview === "audio" && (
-        <audio controls autoPlay {...shared} />
+        // biome-ignore lint/a11y/useMediaCaption: the owner's own files have none
+        <audio controls autoPlay onError={showProblem} />
       )}
     </dialog>
   );
