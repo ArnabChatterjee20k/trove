@@ -127,9 +127,7 @@ func (s *server) sync(w http.ResponseWriter, r *http.Request) {
 
 // syncAccount returns what went wrong, for the owner to read.
 func (s *server) syncAccount(ctx context.Context, a store.ConnectedAccount) string {
-	lock, _ := s.syncs.LoadOrStore(a.ID, new(sync.Mutex))
-	lock.(*sync.Mutex).Lock()
-	defer lock.(*sync.Mutex).Unlock()
+	defer s.syncs.lock(a.ID)()
 
 	adapter, err := s.adapter(a)
 	if err == nil {
@@ -185,17 +183,31 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) open(ctx context.Context, accountID, fileID string) (io.ReadCloser, int64, error) {
-	accounts, err := s.Store.Accounts(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	i := slices.IndexFunc(accounts, func(a store.ConnectedAccount) bool { return a.ID == accountID })
-	if i < 0 {
-		return nil, 0, storage.ErrNotFound
-	}
-	adapter, err := s.adapter(accounts[i])
+	adapter, err := s.adapterByID(ctx, accountID)
 	if err != nil {
 		return nil, 0, err
 	}
 	return adapter.Open(ctx, fileID)
+}
+
+func (s *server) adapterByID(ctx context.Context, accountID string) (storage.Adapter, error) {
+	accounts, err := s.Store.Accounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(accounts, func(a store.ConnectedAccount) bool { return a.ID == accountID })
+	if i < 0 {
+		return nil, storage.ErrNotFound
+	}
+	return s.adapter(accounts[i])
+}
+
+// locks lets one request at a time work on the same thing.
+type locks struct{ byID sync.Map }
+
+// lock waits for its turn and returns how to end it.
+func (l *locks) lock(id string) (unlock func()) {
+	mu, _ := l.byID.LoadOrStore(id, new(sync.Mutex))
+	mu.(*sync.Mutex).Lock()
+	return mu.(*sync.Mutex).Unlock
 }

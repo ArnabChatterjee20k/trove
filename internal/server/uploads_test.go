@@ -1,0 +1,171 @@
+package server_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"trove/internal/fakegoogle"
+)
+
+const step = 256 << 10
+
+type progress struct {
+	ID              string
+	Received        int64
+	Done, Unchanged bool
+	Status          int
+}
+
+type browser struct {
+	t       *testing.T
+	handler http.Handler
+	cookie  *http.Cookie
+}
+
+func (b browser) call(method, path, body string) progress {
+	b.t.Helper()
+	resp := send(b.handler, method, path, body, b.cookie)
+	p := progress{}
+	if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+		b.t.Fatal(err)
+	}
+	p.Status = resp.StatusCode
+	return p
+}
+
+func (b browser) start(name string, size int) progress {
+	b.t.Helper()
+	return b.call("POST", "/api/uploads", fmt.Sprintf(`{"name":%q,"size":%d,"modified":1600000000123}`, name, size))
+}
+
+func (b browser) piece(id string, offset int64, content string) progress {
+	b.t.Helper()
+	return b.call("PUT", fmt.Sprintf("/api/uploads/%s?offset=%d", id, offset), content)
+}
+
+func (b browser) want(got, want progress) {
+	b.t.Helper()
+	want.ID = got.ID
+	if want.Status == 0 {
+		want.Status = http.StatusOK
+	}
+	if got != want {
+		b.t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+// wantStored checks the only file in the account and that Trove lists it.
+func (b browser) wantStored(content string) {
+	b.t.Helper()
+	var body struct{ Files []struct{ ID string } }
+	if err := json.NewDecoder(send(b.handler, "GET", "/api/files", "", b.cookie).Body).Decode(&body); err != nil {
+		b.t.Fatal(err)
+	}
+	if len(body.Files) != 1 {
+		b.t.Fatalf("%d files, want 1", len(body.Files))
+	}
+	resp := send(b.handler, "GET", "/api/accounts/account-1/files/"+body.Files[0].ID+"/content", "", b.cookie)
+	if got, err := io.ReadAll(resp.Body); err != nil || string(got) != content {
+		b.t.Fatalf("stored %d different bytes, %v", len(got), err)
+	}
+}
+
+func text(n int) string { return strings.Repeat("0123456789abcdef!", n/17+1)[:n] }
+
+func openBrowser(t *testing.T) (browser, *fakegoogle.Google) {
+	google := fakegoogle.New()
+	handler, cookie := connected(t, google)
+	return browser{t, handler, cookie}, google
+}
+
+func TestUpload(t *testing.T) {
+	b, _ := openBrowser(t)
+	content := text(3*step + 5)
+	id := b.start("a.bin", len(content)).ID
+	b.want(b.piece(id, 0, content[:2*step]), progress{Received: 2 * step})
+	b.want(b.piece(id, 0, content[:2*step]), progress{Received: 2 * step}) // sent twice
+	b.want(b.piece(id, 2*step, content[2*step:2*step+9]), progress{Status: http.StatusBadRequest})
+	b.want(b.piece(id, 2*step, content[2*step:]), progress{Received: int64(len(content)), Done: true})
+	b.wantStored(content)
+	b.want(b.start("a.bin", len(content)), progress{Received: int64(len(content)), Done: true, Unchanged: true})
+}
+
+func TestUploadEmptyFile(t *testing.T) {
+	b, _ := openBrowser(t)
+	b.want(b.piece(b.start("empty", 0).ID, 0, ""), progress{Done: true})
+	b.wantStored("")
+}
+
+func TestUploadContinuesAfterADroppedConnection(t *testing.T) {
+	content := text(4*step + 5)
+	for _, arrived := range []int{0, step, 3 * step, len(content)} {
+		t.Run(fmt.Sprint(arrived), func(t *testing.T) {
+			b, google := openBrowser(t)
+			id := b.start("a.bin", len(content)).ID
+			google.DropAfter(arrived)
+			b.want(b.piece(id, 0, content), progress{Status: http.StatusServiceUnavailable})
+
+			p := b.call("GET", "/api/uploads/"+id, "")
+			b.want(p, progress{Received: int64(arrived), Done: arrived == len(content)})
+			if !p.Done {
+				b.want(b.piece(id, p.Received, content[p.Received:]), progress{Received: int64(len(content)), Done: true})
+			}
+			b.wantStored(content)
+		})
+	}
+}
+
+func TestUploadContinuesAfterARestart(t *testing.T) {
+	path, google := filepath.Join(t.TempDir(), "trove.db"), fakegoogle.New()
+	handler, _ := startAt(t, path, google)
+	cookie := login(t, handler)
+	finish(t, handler, signIn(t, handler, cookie), cookie, "connected")
+	content := text(2 * step)
+	first := browser{t, handler, cookie}
+	id := first.start("a.bin", len(content)).ID
+	first.piece(id, 0, content[:step])
+
+	handler, _ = startAt(t, path, google)
+	b := browser{t, handler, cookie}
+	again := b.start("a.bin", len(content)) // the same file is chosen again
+	if again.ID != id || again.Received != step {
+		t.Fatalf("got %+v, want to continue %s at %d", again, id, step)
+	}
+	b.piece(id, step, content[step:])
+	b.wantStored(content)
+}
+
+func TestDamagedUploadIsNotKept(t *testing.T) {
+	b, google := openBrowser(t)
+	google.CorruptNext()
+	b.want(b.piece(b.start("a.txt", 5).ID, 0, "hello"), progress{Status: http.StatusBadGateway})
+	wantSync(t, b.handler, b.cookie, "")
+	wantFolder(t, b.handler, b.cookie, "", "")
+	b.want(b.piece(b.start("a.txt", 5).ID, 0, "hello"), progress{Received: 5, Done: true})
+	b.wantStored("hello")
+}
+
+func TestUploadStartsAgain(t *testing.T) {
+	b, google := openBrowser(t)
+	id := b.start("a.txt", 5).ID
+	google.ExpireUploads()
+	b.want(b.piece(id, 0, "hello"), progress{Status: http.StatusGone})
+	again := b.start("a.txt", 5)
+	if again.ID == id {
+		t.Fatal("continued an expired upload")
+	}
+	wantStatus(t, send(b.handler, "DELETE", "/api/uploads/"+again.ID, "", b.cookie), http.StatusNoContent)
+	b.want(b.piece(again.ID, 0, "hello"), progress{Status: http.StatusGone})
+}
+
+func TestUploadIsRefused(t *testing.T) {
+	b, _ := openBrowser(t)
+	b.want(b.start("huge", 16<<30), progress{Status: http.StatusInsufficientStorage})
+	b.want(b.call("POST", "/api/uploads", `{"name":"a","accountId":"account-1","folderId":"gone"}`), progress{Status: http.StatusNotFound})
+	b.want(b.call("POST", "/api/uploads", `{"name":""}`), progress{Status: http.StatusBadRequest})
+}

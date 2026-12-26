@@ -50,6 +50,8 @@ type Google struct {
 
 	codes     map[string]signIn
 	signedOut bool
+	accept    int  // how much of the next piece arrives before the connection drops; -1 is normal
+	corrupt   bool // changes the next byte that arrives
 	expired   bool // the access token
 	refreshes int
 }
@@ -86,12 +88,13 @@ type failure struct {
 
 // New returns an empty account with 15 GB of space.
 func New() *Google {
-	g := &Google{Limit: 15 << 30, PageSize: 1000, uploads: map[string]*upload{}, codes: map[string]signIn{}, mux: http.NewServeMux()}
+	g := &Google{Limit: 15 << 30, PageSize: 1000, uploads: map[string]*upload{}, codes: map[string]signIn{}, accept: -1, mux: http.NewServeMux()}
 	g.mux.HandleFunc("GET /drive/v3/about", g.about)
 	g.mux.HandleFunc("GET /drive/v3/files", g.list)
 	g.mux.HandleFunc("GET /drive/v3/files/{id}", g.download)
 	g.mux.HandleFunc("GET /drive/v3/changes/startPageToken", g.cursor)
 	g.mux.HandleFunc("GET /drive/v3/changes", g.listChanges)
+	g.mux.HandleFunc("PATCH /drive/v3/files/{id}", g.update)
 	g.mux.HandleFunc("POST /upload/drive/v3/files", g.startUpload)
 	g.mux.HandleFunc("PUT /upload/drive/v3/files", g.uploadPiece)
 	return g
@@ -228,6 +231,20 @@ func (g *Google) FailNext(times, status int, reason string) {
 	g.fail = &failure{times, status, reason}
 }
 
+// DropAfter breaks the connection when this much of the next piece has arrived.
+func (g *Google) DropAfter(size int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.accept = size
+}
+
+// CorruptNext damages the next piece on its way.
+func (g *Google) CorruptNext() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.corrupt = true
+}
+
 // ExpireUploads forgets every unfinished upload.
 func (g *Google) ExpireUploads() {
 	g.mu.Lock()
@@ -332,6 +349,23 @@ func (g *Google) listChanges(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, answer)
 }
 
+func (g *Google) update(w http.ResponseWriter, r *http.Request) {
+	f := g.find(r.PathValue("id"))
+	if f == nil {
+		writeError(w, http.StatusNotFound, "notFound")
+		return
+	}
+	change := struct {
+		Trashed *bool `json:"trashed"`
+	}{&f.trashed}
+	if err := json.NewDecoder(r.Body).Decode(&change); err != nil {
+		writeError(w, http.StatusBadRequest, "badRequest")
+		return
+	}
+	g.changes = append(g.changes, f.meta.ID)
+	writeJSON(w, f.meta)
+}
+
 func (g *Google) startUpload(w http.ResponseWriter, r *http.Request) {
 	var meta metadata
 	total, err := strconv.ParseInt(r.Header.Get("X-Upload-Content-Length"), 10, 64)
@@ -358,6 +392,7 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	dropped := false
 	contentRange := r.Header.Get("Content-Range")
 	if contentRange != fmt.Sprintf("bytes */%d", u.total) {
 		start := int64(len(u.content))
@@ -367,7 +402,22 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "badRequest")
 			return
 		}
+		if g.corrupt && len(piece) > 0 {
+			piece[0]++
+			g.corrupt = false
+		}
+		if g.accept >= 0 {
+			piece = piece[:min(g.accept, len(piece))]
+			g.accept = -1
+			dropped = true
+		}
 		u.content = append(u.content, piece...)
+	}
+	if received := int64(len(u.content)); received == u.total && u.done == nil {
+		u.done = g.store(u.meta, u.content)
+	}
+	if dropped {
+		panic(http.ErrAbortHandler)
 	}
 	if received := int64(len(u.content)); received < u.total {
 		if received > 0 {
@@ -375,9 +425,6 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusPermanentRedirect)
 		return
-	}
-	if u.done == nil {
-		u.done = g.store(u.meta, u.content)
 	}
 	writeJSON(w, u.done.meta)
 }

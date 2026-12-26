@@ -100,6 +100,20 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 		}
 	})
 
+	t.Run("trash", func(t *testing.T) {
+		a := connect(t)
+		file := upload(t, a, "old.txt", []byte("1"))
+		if err := a.Trash(t.Context(), file.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := listAll(t, a); len(got) != 0 {
+			t.Fatalf("list = %+v, want nothing", got)
+		}
+		if err := a.Trash(t.Context(), "does-not-exist"); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("err = %v, want ErrNotFound", err)
+		}
+	})
+
 	t.Run("missing file", func(t *testing.T) {
 		_, _, err := connect(t).Open(t.Context(), "does-not-exist")
 		if !errors.Is(err, storage.ErrNotFound) {

@@ -177,6 +177,20 @@ func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, int64, erro
 	return resp.Body, resp.ContentLength, nil
 }
 
+// Trash implements storage.Adapter.
+func (d *Drive) Trash(ctx context.Context, id string) error {
+	resp, err := d.do(ctx, http.MethodPatch, d.baseURL+"/drive/v3/files/"+url.PathEscape(id)+"?fields=id",
+		[]byte(`{"trashed":true}`), http.Header{"Content-Type": {"application/json; charset=UTF-8"}})
+	if err != nil {
+		return err
+	}
+	defer closeBody(resp)
+	if resp.StatusCode != http.StatusOK {
+		return apiError(resp)
+	}
+	return nil
+}
+
 // StartUpload implements storage.Adapter. The session is a secret URL: anyone
 // who has it can write to the upload, so it never leaves the server.
 func (d *Drive) StartUpload(ctx context.Context, f storage.NewFile) (string, error) {
