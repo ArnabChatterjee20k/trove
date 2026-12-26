@@ -45,6 +45,7 @@ export function UploadList() {
   const list = useUploads();
   if (list.length === 0) return null;
   const active = list.filter(isActive).length;
+  const failed = list.filter(({ state }) => state === "failed").length;
   const shown = order
     .flatMap((state) => list.filter((upload) => upload.state === state))
     .slice(0, mostShown);
@@ -58,6 +59,11 @@ export function UploadList() {
         {active > 1 && (
           <button type="button" onClick={() => uploads.cancelAll()}>
             Cancel all
+          </button>
+        )}
+        {active === 0 && failed > 1 && (
+          <button type="button" onClick={() => uploads.retryAll()}>
+            Try all again
           </button>
         )}
         {active === 0 && (

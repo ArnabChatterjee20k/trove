@@ -28,6 +28,13 @@ interface Progress {
 /** Finds out where a file goes, making its folders if needed. */
 type Resolve = () => Promise<Target>;
 
+interface Work {
+  file: File;
+  folders: Folders;
+  path: readonly string[];
+  stop: AbortController;
+}
+
 // Files the computer makes for itself in every folder.
 const clutter = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
 
@@ -38,10 +45,7 @@ const maxStarts = 3;
 /** Uploads files one after another, outside React so changing pages is fine. */
 export class Uploads {
   #uploads: readonly Upload[] = [];
-  #work = new Map<
-    number,
-    { file: File; resolve: Resolve; stop: AbortController }
-  >();
+  #work = new Map<number, Work>();
   #listeners = new Set<() => void>();
   #running = 0;
   #lastId = 0;
@@ -68,11 +72,7 @@ export class Uploads {
       const id = ++this.#lastId;
       // Old browsers don't have the path at all.
       const path = (file.webkitRelativePath || "").split("/").slice(0, -1);
-      this.#work.set(id, {
-        file,
-        resolve: () => folders.find(path),
-        stop: new AbortController(),
-      });
+      this.#work.set(id, { file, folders, path, stop: new AbortController() });
       return {
         id,
         name: file.webkitRelativePath || file.name,
@@ -86,7 +86,19 @@ export class Uploads {
   }
 
   retry(id: number) {
-    this.#update(id, { state: "waiting", problem: undefined });
+    this.#retry([id]);
+  }
+
+  retryAll() {
+    const failed = this.#uploads.filter(({ state }) => state === "failed");
+    this.#retry(failed.map(({ id }) => id));
+  }
+
+  #retry(ids: number[]) {
+    // The folders may be gone, so look for them again.
+    for (const id of ids) this.#work.get(id)?.folders.forget();
+    for (const id of ids)
+      this.#update(id, { state: "waiting", problem: undefined });
     this.#next();
   }
 
@@ -142,10 +154,13 @@ export class Uploads {
   async #run(id: number) {
     const work = this.#work.get(id);
     if (!work) return;
-    const { file, resolve, stop } = work;
+    const { file, folders, path, stop } = work;
     try {
-      const { unchanged } = await send(file, resolve, stop.signal, (change) =>
-        this.#update(id, change),
+      const { unchanged } = await send(
+        file,
+        () => folders.find(path),
+        stop.signal,
+        (change) => this.#update(id, change),
       );
       this.#work.delete(id);
       this.#update(id, {
@@ -170,6 +185,10 @@ class Folders {
     this.#size = size;
   }
 
+  forget() {
+    this.#found.clear();
+  }
+
   find(path: readonly string[]): Promise<Target> {
     if (path.length === 0) return Promise.resolve(this.#top);
     const key = path.join("/");
@@ -177,7 +196,10 @@ class Folders {
     if (known) return known;
     const found = this.#make(path);
     this.#found.set(key, found);
-    found.catch(() => this.#found.delete(key)); // so trying again helps
+    // Makes trying again help.
+    found.catch(() => {
+      if (this.#found.get(key) === found) this.#found.delete(key);
+    });
     return found;
   }
 

@@ -218,3 +218,21 @@ test("cancelling all stops everything and keeps what is done", async () => {
   expect(uploads.list().map(({ state }) => state)).toEqual(["done"]);
   expect(server.starts).toBe(1);
 });
+
+test("trying all again looks for the folders again", async () => {
+  // Two files find their folder, and then there is no space for them.
+  server.faults = ["ok", "ok", "full", "full"];
+  uploads.add([inFolder("Trip/a.txt"), inFolder("Trip/b.txt")], {
+    accountId: "",
+    folderId: "",
+  });
+  await until("failed");
+  uploads.retryAll();
+  await vi.waitFor(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(new Set(server.targets)).toEqual(
+      new Set(["roomy:/Trip/a.txt", "roomy:/Trip/b.txt"]),
+    );
+  });
+  expect(server.folders).toEqual([":/Trip 0", ":/Trip 0"]);
+});

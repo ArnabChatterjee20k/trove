@@ -71,3 +71,17 @@ func TestFolderGoesWhereItIsAlready(t *testing.T) {
 	}
 	b.folder("", "", "Big", 250, http.StatusInsufficientStorage)
 }
+
+func TestFolderAfterALongOutage(t *testing.T) {
+	b, google := openBrowser(t)
+	trip := b.folder("", "", "Trip", 0, http.StatusOK)
+	google.DropCreate()
+	google.FailAfterDrop(1000)
+	b.folder(trip.AccountID, trip.ID, "Day 1", 0, http.StatusServiceUnavailable)
+	b.folder(trip.AccountID, trip.ID, "Day 1", 0, http.StatusServiceUnavailable) // still down
+	google.FailNext(0, 0, "")
+	day := b.folder(trip.AccountID, trip.ID, "Day 1", 0, http.StatusOK)
+	if ids := google.IDs(); len(ids) != 2 || day.ID != ids[1] {
+		t.Fatalf("folders = %v, got %v, want the one from the first try", ids, day)
+	}
+}

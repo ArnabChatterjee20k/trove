@@ -41,6 +41,9 @@ func (s *server) makeFolder(w http.ResponseWriter, r *http.Request) {
 func (s *server) ensureFolder(ctx context.Context, accountID, parentID, name string, size int64) (folderJSON, error) {
 	defer s.folders.lock(fmt.Sprintf("%q", []string{parentID, name}))()
 
+	if err := s.findLostFolders(ctx, accountID); err != nil {
+		return folderJSON{}, err
+	}
 	// The saved list can be out of date, so the storage has the last word.
 	found, err := s.Store.FindFolders(ctx, accountID, parentID, name)
 	if err != nil {
@@ -81,8 +84,34 @@ func (s *server) ensureFolder(ctx context.Context, accountID, parentID, name str
 	// Finish and list it even if the browser is gone, or a second one is made.
 	ctx = context.WithoutCancel(ctx)
 	folder, err := adapter.CreateFolder(ctx, name, parentID)
+	if err == nil {
+		err = s.Store.AddFile(ctx, accountID, folder)
+	}
 	if err != nil {
+		s.lost.Store(accountID, true)
 		return folderJSON{}, err
 	}
-	return folderJSON{accountID, folder.ID}, s.Store.AddFile(ctx, accountID, folder)
+	return folderJSON{accountID, folder.ID}, nil
+}
+
+// findLostFolders updates the list of accounts where making a folder failed.
+// It can be there all the same, and making it again would give two.
+func (s *server) findLostFolders(ctx context.Context, accountID string) error {
+	accounts, err := s.Store.Accounts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, a := range accounts {
+		if accountID != "" && accountID != a.ID {
+			continue
+		}
+		if _, lost := s.lost.LoadAndDelete(a.ID); !lost {
+			continue
+		}
+		if problem := s.syncAccount(ctx, a); problem != "" {
+			s.lost.Store(a.ID, true)
+			return errors.New(problem)
+		}
+	}
+	return nil
 }

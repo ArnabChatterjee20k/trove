@@ -28,6 +28,8 @@ type ProviderConfig struct {
 	// FakeURL replaces every Google address in tests.
 	FakeURL string
 	Now     func() time.Time
+	// Wait replaces the pauses between attempts in tests.
+	Wait func(ctx context.Context, d time.Duration) error
 }
 
 // Provider connects Google accounts.
@@ -111,7 +113,11 @@ func (p *Provider) Connect(ctx context.Context, code, verifier string) (storage.
 
 // Open implements storage.Provider.
 func (p *Provider) Open(refreshToken string) storage.Adapter {
-	return New(p.apiURL, p.client, p.tokens(refreshToken))
+	d := New(p.apiURL, p.client, p.tokens(refreshToken))
+	if p.Wait != nil {
+		d.Wait = p.Wait
+	}
+	return d
 }
 
 // tokens returns access tokens, asking Google for a new one shortly before the
