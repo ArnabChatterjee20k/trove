@@ -77,6 +77,19 @@ test("look at a picture and a text file", async ({ page }) => {
   await expect(viewer).toBeHidden();
 });
 
+test("get an older version back", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Change notes.txt" }).click();
+  await page.getByRole("button", { name: "Older versions" }).click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.locator(".versions a").click(),
+  ]);
+  expect(await readFile(await download.path(), "utf8")).toBe(
+    "remember the bread\n",
+  );
+});
+
 test("download a folder", async ({ page }) => {
   await login(page);
   await page.getByRole("button", { name: "Change Trip to Goa" }).click();

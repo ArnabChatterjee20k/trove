@@ -427,3 +427,19 @@ dialog .button {
   text-align: center;
   text-decoration: none;
 }
+
+.versions ul {
+  max-height: 30vh;
+  margin: 0.5rem 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.versions li {
+  padding-block: 0.35rem;
+}
+
+.versions small {
+  color: var(--quiet);
+}

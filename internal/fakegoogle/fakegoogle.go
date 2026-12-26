@@ -75,6 +75,13 @@ type file struct {
 	meta    metadata
 	content []byte
 	trashed bool
+	old     []revision
+}
+
+// revision is an earlier content.
+type revision struct {
+	content  []byte
+	modified time.Time
 }
 
 type metadata struct {
@@ -121,6 +128,8 @@ func New() *Google {
 	g.mux.HandleFunc("GET /drive/v3/files", g.list)
 	g.mux.HandleFunc("GET /drive/v3/files/generateIds", g.generateIDs)
 	g.mux.HandleFunc("GET /drive/v3/files/{id}", g.download)
+	g.mux.HandleFunc("GET /drive/v3/files/{id}/revisions", g.listRevisions)
+	g.mux.HandleFunc("GET /drive/v3/files/{id}/revisions/{revision}", g.downloadRevision)
 	g.mux.HandleFunc("GET /thumbnails/{id}", g.thumbnail)
 	g.mux.HandleFunc("POST /drive/v3/files", g.create)
 	g.mux.HandleFunc("GET /drive/v3/changes/startPageToken", g.cursor)
@@ -178,6 +187,47 @@ func (g *Google) AddTyped(parent, name, mimeType string, content []byte) string 
 // AddPicture stores a PNG picture, which has a thumbnail.
 func (g *Google) AddPicture(parent, name string, content []byte) string {
 	return g.add(metadata{Name: name, MIMEType: "image/png", Parents: parents(parent)}, content)
+}
+
+func (f *file) revisions() []revision {
+	return append(slices.Clone(f.old), revision{f.content, f.meta.ModifiedTime})
+}
+
+// listRevisions answers with two at a time, oldest first.
+func (g *Google) listRevisions(w http.ResponseWriter, r *http.Request) {
+	f := g.find(r.PathValue("id"))
+	if f == nil {
+		writeError(w, http.StatusNotFound, "notFound")
+		return
+	}
+	all := f.revisions()
+	start, _ := strconv.Atoi(r.URL.Query().Get("pageToken"))
+	var answer struct {
+		Next      string           `json:"nextPageToken,omitempty"`
+		Revisions []map[string]any `json:"revisions"`
+	}
+	for i := start; i < min(start+2, len(all)); i++ {
+		answer.Revisions = append(answer.Revisions, map[string]any{
+			"id": fmt.Sprint("rev-", i), "modifiedTime": all[i].modified, "size": strconv.Itoa(len(all[i].content)), "keepForever": false,
+		})
+	}
+	if start+2 < len(all) {
+		answer.Next = strconv.Itoa(start + 2)
+	}
+	writeJSON(w, answer)
+}
+
+func (g *Google) downloadRevision(w http.ResponseWriter, r *http.Request) {
+	f := g.find(r.PathValue("id"))
+	if f != nil {
+		for i, old := range f.revisions() {
+			if r.PathValue("revision") == fmt.Sprint("rev-", i) {
+				_, _ = w.Write(old.content)
+				return
+			}
+		}
+	}
+	writeError(w, http.StatusNotFound, "notFound")
 }
 
 // StallThumbnails makes every thumbnail stop halfway without ending.
@@ -244,6 +294,7 @@ func (g *Google) add(meta metadata, content []byte) string {
 // Replace gives a file new content, as an edit on another device would.
 func (g *Google) Replace(id string, content []byte) {
 	g.change(id, func(f *file) {
+		f.old = append(f.old, revision{f.content, f.meta.ModifiedTime})
 		f.setContent(content)
 		f.meta.ModifiedTime = f.meta.ModifiedTime.Add(time.Hour)
 	})

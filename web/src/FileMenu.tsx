@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, fileAddress } from "./api";
 import type { File } from "./Files";
+import { formatBytes } from "./format";
 
 /** Changes a file on the server. "file" only needs to say which one. */
 export function change(
@@ -85,6 +86,7 @@ export function FileMenu({
             {file.isFolder ? "Download as ZIP" : "Download"}
           </a>
         )}
+        {!file.webUrl && !file.isFolder && <Versions file={file} />}
         <button type="button" disabled={busy} onClick={onMove}>
           Move to another folder
         </button>
@@ -96,5 +98,72 @@ export function FileMenu({
         </button>
       </form>
     </dialog>
+  );
+}
+
+interface Version {
+  id: string;
+  modified: string;
+  size: number;
+  kept: boolean;
+}
+
+const times = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+/** A button that becomes the list of earlier contents that Google still has. */
+function Versions({ file }: { file: File }) {
+  const [older, setOlder] = useState<Version[]>();
+  const [state, setState] = useState<"" | "loading" | "failed">("");
+
+  async function load() {
+    setState("loading");
+    try {
+      const response = await api(
+        `${fileAddress(file).slice("/api".length)}/versions`,
+      );
+      const { versions }: { versions: Version[] } = await response.json();
+      setOlder(versions.slice(1));
+    } catch {
+      setState("failed");
+    }
+  }
+
+  if (!older)
+    return (
+      <>
+        <button type="button" disabled={state === "loading"} onClick={load}>
+          Older versions
+        </button>
+        {state === "failed" && (
+          <p role="alert">Couldn't get the versions. Try again.</p>
+        )}
+      </>
+    );
+  if (older.length === 0) return <p>There are no older versions.</p>;
+  return (
+    <div className="versions">
+      <strong>Older versions</strong>
+      <ul>
+        {older.map(({ id, modified, size }) => (
+          <li key={id}>
+            <a
+              href={`${fileAddress(file)}/versions/${encodeURIComponent(id)}`}
+              download
+            >
+              {times.format(new Date(modified))}
+            </a>{" "}
+            <small>{formatBytes(size)}</small>
+          </li>
+        ))}
+      </ul>
+      {older.some(({ kept }) => !kept) && (
+        <small>
+          Google deletes an older version 30 days after it was replaced.
+        </small>
+      )}
+    </div>
   );
 }

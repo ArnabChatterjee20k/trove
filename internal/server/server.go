@@ -59,6 +59,8 @@ func New(config Config) http.Handler {
 	private.HandleFunc("GET /api/accounts", s.listAccounts)
 	private.HandleFunc("DELETE /api/accounts/{id}", s.disconnect)
 	private.HandleFunc("GET /api/accounts/{account}/files/{file}/content", s.download)
+	private.HandleFunc("GET /api/accounts/{account}/files/{file}/versions", s.listVersions)
+	private.HandleFunc("GET /api/accounts/{account}/files/{file}/versions/{version}", s.downloadVersion)
 	private.HandleFunc("GET /api/accounts/{account}/files/{file}/zip", s.downloadFolder)
 	private.HandleFunc("GET /api/accounts/{account}/files/{file}/preview", s.preview)
 	private.HandleFunc("GET /api/accounts/{account}/files/{file}/thumbnail", s.thumbnail)

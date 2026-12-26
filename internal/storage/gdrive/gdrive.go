@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -349,6 +350,48 @@ func (d *Drive) OpenPart(ctx context.Context, id string, offset, length int64) (
 		return nil, 0, errors.New("gdrive: got a different part than asked for")
 	}
 	return resp.Body, total, nil
+}
+
+// Versions implements storage.Adapter. Google deletes a version 30 days after
+// newer content arrived, unless it is marked to be kept.
+func (d *Drive) Versions(ctx context.Context, id string) ([]storage.Version, error) {
+	var versions []storage.Version
+	query := url.Values{"pageSize": {"1000"}, "fields": {"nextPageToken,revisions(id,modifiedTime,size,keepForever)"}}
+	for {
+		var page struct {
+			NextPageToken string `json:"nextPageToken"`
+			Revisions     []struct {
+				ID           string    `json:"id"`
+				ModifiedTime time.Time `json:"modifiedTime"`
+				Size         int64     `json:"size,string"`
+				KeepForever  bool      `json:"keepForever"`
+			} `json:"revisions"`
+		}
+		if err := d.getJSON(ctx, "/drive/v3/files/"+url.PathEscape(id)+"/revisions", query, &page); err != nil {
+			return nil, err
+		}
+		for _, r := range page.Revisions {
+			versions = append(versions, storage.Version{ID: r.ID, Modified: r.ModifiedTime, Size: r.Size, Kept: r.KeepForever})
+		}
+		if page.NextPageToken == "" {
+			break
+		}
+		query.Set("pageToken", page.NextPageToken)
+	}
+	slices.Reverse(versions) // Google starts with the oldest
+	if len(versions) > 0 {
+		versions[0].Kept = true // the current content is never deleted
+	}
+	return versions, nil
+}
+
+// OpenVersion implements storage.Adapter.
+func (d *Drive) OpenVersion(ctx context.Context, id, version string) (io.ReadCloser, int64, error) {
+	resp, err := d.get(ctx, "/drive/v3/files/"+url.PathEscape(id)+"/revisions/"+url.PathEscape(version)+"?alt=media")
+	if err != nil {
+		return nil, 0, err
+	}
+	return resp.Body, resp.ContentLength, nil
 }
 
 // Thumbnail implements storage.Adapter.
