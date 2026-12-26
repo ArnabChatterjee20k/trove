@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"trove/internal/storage"
@@ -23,6 +25,7 @@ const (
 	DefaultBaseURL = "https://www.googleapis.com"
 
 	pieceSize  = 256 << 10
+	maxRetries = 4
 	folderMIME = "application/vnd.google-apps.folder"
 	fileFields = "id,name,parents,mimeType,size,modifiedTime,sha256Checksum"
 )
@@ -36,13 +39,18 @@ type Drive struct {
 	baseURL string
 	client  *http.Client
 	token   TokenSource
+	// Wait pauses between attempts. Tests replace it.
+	Wait func(ctx context.Context, d time.Duration) error
+
+	rootMu sync.Mutex
+	rootID string
 }
 
 var _ storage.Adapter = (*Drive)(nil)
 
 // New connects to the Drive API at baseURL.
 func New(baseURL string, client *http.Client, token TokenSource) *Drive {
-	return &Drive{baseURL: baseURL, client: client, token: token}
+	return &Drive{baseURL: baseURL, client: client, token: token, Wait: wait}
 }
 
 // PieceSize implements storage.Adapter.
@@ -77,22 +85,94 @@ func (d *Drive) List(ctx context.Context, pageToken string) (storage.Page, error
 	if err := d.getJSON(ctx, "/drive/v3/files", query, &list); err != nil {
 		return storage.Page{}, err
 	}
+	root, err := d.root(ctx)
+	if err != nil {
+		return storage.Page{}, err
+	}
 	page := storage.Page{Next: list.NextPageToken, Files: make([]storage.File, len(list.Files))}
 	for i, f := range list.Files {
-		page.Files[i] = f.toFile()
+		page.Files[i] = f.toFile(root)
 	}
 	return page, nil
 }
 
+// Cursor implements storage.Adapter.
+func (d *Drive) Cursor(ctx context.Context) (string, error) {
+	var answer struct {
+		StartPageToken string `json:"startPageToken"`
+	}
+	err := d.getJSON(ctx, "/drive/v3/changes/startPageToken", nil, &answer)
+	return answer.StartPageToken, err
+}
+
+// Changes implements storage.Adapter.
+func (d *Drive) Changes(ctx context.Context, cursor string) (storage.Changes, error) {
+	var answer struct {
+		NextPageToken     string `json:"nextPageToken"`
+		NewStartPageToken string `json:"newStartPageToken"`
+		Changes           []struct {
+			FileID  string `json:"fileId"`
+			Removed bool   `json:"removed"`
+			File    *struct {
+				fileJSON
+				Trashed   bool `json:"trashed"`
+				OwnedByMe bool `json:"ownedByMe"`
+			} `json:"file"`
+		} `json:"changes"`
+	}
+	err := d.getJSON(ctx, "/drive/v3/changes", url.Values{
+		"pageToken": {cursor},
+		"pageSize":  {"1000"},
+		"fields":    {"nextPageToken,newStartPageToken,changes(fileId,removed,file(trashed,ownedByMe," + fileFields + "))"},
+	}, &answer)
+	if errors.Is(err, storage.ErrNotFound) || isStatus(err, http.StatusGone) || isStatus(err, http.StatusBadRequest) {
+		return storage.Changes{}, storage.ErrCursorExpired
+	}
+	if err != nil {
+		return storage.Changes{}, err
+	}
+	root, err := d.root(ctx)
+	if err != nil {
+		return storage.Changes{}, err
+	}
+	changes := storage.Changes{Cursor: answer.NewStartPageToken}
+	if answer.NextPageToken != "" {
+		changes.Cursor, changes.More = answer.NextPageToken, true
+	}
+	if changes.Cursor == "" {
+		return storage.Changes{}, errors.New("gdrive: changes came without a next cursor")
+	}
+	for _, c := range answer.Changes {
+		switch {
+		case c.FileID == "" || c.FileID == root: // a shared drive, or the top folder itself
+		case c.Removed || c.File == nil || c.File.Trashed || !c.File.OwnedByMe:
+			changes.Removed = append(changes.Removed, c.FileID)
+		default:
+			changes.Changed = append(changes.Changed, c.File.toFile(root))
+		}
+	}
+	return changes, nil
+}
+
+// root returns the ID of the top folder, which Drive gives as a parent.
+func (d *Drive) root(ctx context.Context) (string, error) {
+	d.rootMu.Lock()
+	defer d.rootMu.Unlock()
+	if d.rootID == "" {
+		var f fileJSON
+		if err := d.getJSON(ctx, "/drive/v3/files/root", url.Values{"fields": {"id"}}, &f); err != nil {
+			return "", err
+		}
+		d.rootID = f.ID
+	}
+	return d.rootID, nil
+}
+
 // Open implements storage.Adapter.
 func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, error) {
-	resp, err := d.do(ctx, http.MethodGet, d.baseURL+"/drive/v3/files/"+url.PathEscape(id)+"?alt=media", nil, nil)
+	resp, err := d.get(ctx, "/drive/v3/files/"+url.PathEscape(id)+"?alt=media")
 	if err != nil {
 		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		defer closeBody(resp)
-		return nil, apiError(resp)
 	}
 	return resp.Body, nil
 }
@@ -166,7 +246,11 @@ func (d *Drive) putPiece(ctx context.Context, session, contentRange string, piec
 		if err := json.NewDecoder(resp.Body).Decode(&f); err != nil {
 			return storage.Progress{}, fmt.Errorf("gdrive: read uploaded file: %w", err)
 		}
-		file := f.toFile()
+		root, err := d.root(ctx)
+		if err != nil {
+			return storage.Progress{}, err
+		}
+		file := f.toFile(root)
 		return storage.Progress{Received: file.Size, File: &file}, nil
 	case http.StatusNotFound, http.StatusGone:
 		return storage.Progress{}, storage.ErrSessionExpired
@@ -198,30 +282,60 @@ type fileJSON struct {
 	SHA256Checksum string    `json:"sha256Checksum"`
 }
 
-func (f fileJSON) toFile() storage.File {
+func (f fileJSON) toFile(root string) storage.File {
 	file := storage.File{
 		ID: f.ID, Name: f.Name, MIMEType: f.MIMEType, IsFolder: f.MIMEType == folderMIME,
 		Size: f.Size, Modified: f.ModifiedTime, SHA256: f.SHA256Checksum,
 	}
-	if len(f.Parents) > 0 {
+	if len(f.Parents) > 0 && f.Parents[0] != root {
 		file.ParentID = f.Parents[0]
 	}
 	return file
 }
 
 func (d *Drive) getJSON(ctx context.Context, path string, query url.Values, into any) error {
-	resp, err := d.do(ctx, http.MethodGet, d.baseURL+path+"?"+query.Encode(), nil, nil)
+	resp, err := d.get(ctx, path+"?"+query.Encode())
 	if err != nil {
 		return err
 	}
 	defer closeBody(resp)
-	if resp.StatusCode != http.StatusOK {
-		return apiError(resp)
-	}
 	if err := json.NewDecoder(resp.Body).Decode(into); err != nil {
 		return fmt.Errorf("gdrive: read %s: %w", path, err)
 	}
 	return nil
+}
+
+// get reads from Drive, trying again when Google is busy or has a fault.
+func (d *Drive) get(ctx context.Context, path string) (*http.Response, error) {
+	for attempt := 0; ; attempt++ {
+		resp, err := d.do(ctx, http.MethodGet, d.baseURL+path, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusOK {
+			return resp, nil
+		}
+		err = apiError(resp)
+		closeBody(resp)
+		if attempt == maxRetries || (resp.StatusCode < 500 && !errors.Is(err, storage.ErrRateLimited)) {
+			return nil, err
+		}
+		// 1, 2, 4 and 8 seconds, plus up to 1 so accounts don't retry together.
+		if err := d.Wait(ctx, time.Second<<attempt+rand.N(time.Second)); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func wait(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // do sends a request. Google can refuse a token that looks valid here, for
@@ -289,7 +403,21 @@ func apiError(resp *http.Response) error {
 		reason == "rateLimitExceeded", reason == "userRateLimitExceeded":
 		return storage.ErrRateLimited
 	}
-	return fmt.Errorf("gdrive: status %d %s: %s", resp.StatusCode, reason, body.Error.Message)
+	return statusError{resp.StatusCode, reason, body.Error.Message}
+}
+
+type statusError struct {
+	status          int
+	reason, message string
+}
+
+func (e statusError) Error() string {
+	return fmt.Sprintf("gdrive: status %d %s: %s", e.status, e.reason, e.message)
+}
+
+func isStatus(err error, status int) bool {
+	var e statusError
+	return errors.As(err, &e) && e.status == status
 }
 
 func closeBody(resp *http.Response) { _ = resp.Body.Close() }

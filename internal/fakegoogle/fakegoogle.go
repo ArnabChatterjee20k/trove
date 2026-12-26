@@ -27,19 +27,25 @@ const (
 // RootID is the ID of the account's top folder.
 const RootID = "root-folder"
 
-const pieceSize = 256 << 10
+const (
+	pieceSize  = 256 << 10
+	folderMIME = "application/vnd.google-apps.folder"
+)
 
 // Google is one fake account. Set the exported fields before the first request.
 type Google struct {
 	Limit    int64
 	PageSize int
 
-	mu      sync.Mutex
-	mux     *http.ServeMux
-	files   []*file
-	uploads map[string]*upload
-	nextID  int
-	fail    *failure
+	mu           sync.Mutex
+	mux          *http.ServeMux
+	files        []*file
+	uploads      map[string]*upload
+	nextID       int
+	fail         *failure
+	changes      []string
+	reads        int
+	oldestCursor int
 
 	codes     map[string]signIn
 	signedOut bool
@@ -50,6 +56,7 @@ type Google struct {
 type file struct {
 	meta    metadata
 	content []byte
+	trashed bool
 }
 
 type metadata struct {
@@ -70,6 +77,7 @@ type upload struct {
 }
 
 type failure struct {
+	times  int
 	status int
 	reason string
 }
@@ -80,6 +88,8 @@ func New() *Google {
 	g.mux.HandleFunc("GET /drive/v3/about", g.about)
 	g.mux.HandleFunc("GET /drive/v3/files", g.list)
 	g.mux.HandleFunc("GET /drive/v3/files/{id}", g.download)
+	g.mux.HandleFunc("GET /drive/v3/changes/startPageToken", g.cursor)
+	g.mux.HandleFunc("GET /drive/v3/changes", g.listChanges)
 	g.mux.HandleFunc("POST /upload/drive/v3/files", g.startUpload)
 	g.mux.HandleFunc("PUT /upload/drive/v3/files", g.uploadPiece)
 	return g
@@ -102,7 +112,9 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f := g.fail; f != nil {
-		g.fail = nil
+		if f.times--; f.times == 0 {
+			g.fail = nil
+		}
 		writeError(w, f.status, f.reason)
 		return
 	}
@@ -110,20 +122,86 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // AddFile puts a file in the account as if it was already there.
-func (g *Google) AddFile(name string, content []byte) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.store(metadata{
-		Name: name, MIMEType: "application/octet-stream",
-		ModifiedTime: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
-	}, content)
+func (g *Google) AddFile(name string, content []byte) string {
+	return g.add(metadata{Name: name, MIMEType: "application/octet-stream"}, content)
 }
 
-// FailNext makes the next request fail.
-func (g *Google) FailNext(status int, reason string) {
+// AddFolder makes a folder. An empty parent means the top folder.
+func (g *Google) AddFolder(name, parent string) string {
+	return g.add(metadata{Name: name, MIMEType: folderMIME, Parents: parents(parent)}, nil)
+}
+
+// AddFileIn is AddFile for another folder.
+func (g *Google) AddFileIn(parent, name string, content []byte) string {
+	return g.add(metadata{Name: name, MIMEType: "application/octet-stream", Parents: parents(parent)}, content)
+}
+
+func parents(id string) []string {
+	if id == "" {
+		return nil
+	}
+	return []string{id}
+}
+
+func (g *Google) add(meta metadata, content []byte) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.fail = &failure{status, reason}
+	meta.ModifiedTime = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	return g.store(meta, content).meta.ID
+}
+
+// Rename changes a file's name.
+func (g *Google) Rename(id, name string) { g.change(id, func(f *file) { f.meta.Name = name }) }
+
+// Trash moves a file to the trash, or takes it out. Files inside a trashed
+// folder are in the trash too, but only the folder is reported as changed.
+func (g *Google) Trash(id string, trashed bool) { g.change(id, func(f *file) { f.trashed = trashed }) }
+
+func (g *Google) change(id string, do func(*file)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	do(g.find(id))
+	g.changes = append(g.changes, id)
+}
+
+// ForgetChanges makes every cursor handed out so far invalid.
+func (g *Google) ForgetChanges() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.oldestCursor = len(g.changes) + 1
+	g.changes = append(g.changes, "")
+}
+
+// Reads counts requests for files and changes.
+func (g *Google) Reads() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.reads
+}
+
+func (g *Google) find(id string) *file {
+	for _, f := range g.files {
+		if f.meta.ID == id {
+			return f
+		}
+	}
+	return nil
+}
+
+func (g *Google) inTrash(f *file) bool {
+	for ; f != nil; f = g.find(f.meta.Parents[0]) {
+		if f.trashed {
+			return true
+		}
+	}
+	return false
+}
+
+// FailNext makes the next requests fail.
+func (g *Google) FailNext(times, status int, reason string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.fail = &failure{times, status, reason}
 }
 
 // ExpireUploads forgets every unfinished upload.
@@ -144,42 +222,85 @@ func (g *Google) about(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (g *Google) list(w http.ResponseWriter, r *http.Request) {
+	g.reads++
+	var files []*file
+	for _, f := range g.files {
+		if !g.inTrash(f) {
+			files = append(files, f)
+		}
+	}
 	start := 0
 	if token := r.URL.Query().Get("pageToken"); token != "" {
 		n, err := strconv.Atoi(token)
-		if err != nil || n < 0 || n > len(g.files) {
+		if err != nil || n < 0 || n > len(files) {
 			writeError(w, http.StatusBadRequest, "invalid")
 			return
 		}
 		start = n
 	}
-	end := min(start+g.PageSize, len(g.files))
+	end := min(start+g.PageSize, len(files))
 	page := struct {
 		Next  string     `json:"nextPageToken,omitempty"`
 		Files []metadata `json:"files"`
 	}{Files: []metadata{}}
-	for _, f := range g.files[start:end] {
+	for _, f := range files[start:end] {
 		page.Files = append(page.Files, f.meta)
 	}
-	if end < len(g.files) {
+	if end < len(files) {
 		page.Next = strconv.Itoa(end)
 	}
 	writeJSON(w, page)
 }
 
 func (g *Google) download(w http.ResponseWriter, r *http.Request) {
-	for _, f := range g.files {
-		if f.meta.ID != r.PathValue("id") {
-			continue
-		}
-		if r.URL.Query().Get("alt") == "media" {
-			_, _ = w.Write(f.content)
-		} else {
-			writeJSON(w, f.meta)
-		}
+	id := r.PathValue("id")
+	if id == "root" {
+		writeJSON(w, metadata{ID: RootID})
 		return
 	}
-	writeError(w, http.StatusNotFound, "notFound")
+	f := g.find(id)
+	switch {
+	case f == nil:
+		writeError(w, http.StatusNotFound, "notFound")
+	case r.URL.Query().Get("alt") == "media":
+		_, _ = w.Write(f.content)
+	default:
+		writeJSON(w, f.meta)
+	}
+}
+
+func (g *Google) cursor(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, map[string]string{"startPageToken": strconv.Itoa(len(g.changes))})
+}
+
+func (g *Google) listChanges(w http.ResponseWriter, r *http.Request) {
+	g.reads++
+	start, err := strconv.Atoi(r.URL.Query().Get("pageToken"))
+	if err != nil || start < g.oldestCursor || start > len(g.changes) {
+		writeError(w, http.StatusGone, "gone")
+		return
+	}
+	end := min(start+g.PageSize, len(g.changes))
+	type changedFile struct {
+		metadata
+		Trashed   bool `json:"trashed"`
+		OwnedByMe bool `json:"ownedByMe"`
+	}
+	changes := []map[string]any{}
+	for _, id := range g.changes[start:end] {
+		if f := g.find(id); f != nil {
+			changes = append(changes, map[string]any{
+				"fileId": id, "removed": false, "file": changedFile{f.meta, g.inTrash(f), true},
+			})
+		}
+	}
+	answer := map[string]any{"changes": changes}
+	if end < len(g.changes) {
+		answer["nextPageToken"] = strconv.Itoa(end)
+	} else {
+		answer["newStartPageToken"] = strconv.Itoa(end)
+	}
+	writeJSON(w, answer)
 }
 
 func (g *Google) startUpload(w http.ResponseWriter, r *http.Request) {
@@ -235,13 +356,16 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 func (g *Google) store(meta metadata, content []byte) *file {
 	sum := sha256.Sum256(content)
 	meta.ID = g.newID("file")
-	meta.Size = strconv.Itoa(len(content))
-	meta.SHA256Checksum = hex.EncodeToString(sum[:])
+	if meta.MIMEType != folderMIME {
+		meta.Size = strconv.Itoa(len(content))
+		meta.SHA256Checksum = hex.EncodeToString(sum[:])
+	}
 	if len(meta.Parents) == 0 {
 		meta.Parents = []string{RootID}
 	}
 	f := &file{meta: meta, content: content}
 	g.files = append(g.files, f)
+	g.changes = append(g.changes, meta.ID)
 	return f
 }
 

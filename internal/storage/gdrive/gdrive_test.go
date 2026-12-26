@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"trove/internal/fakegoogle"
 	"trove/internal/storage"
@@ -20,7 +21,9 @@ func connect(t *testing.T, token string) (*gdrive.Drive, *fakegoogle.Google) {
 	server := httptest.NewServer(google)
 	t.Cleanup(server.Close)
 	source := func(context.Context, string) (string, error) { return token, nil }
-	return gdrive.New(server.URL, server.Client(), source), google
+	drive := gdrive.New(server.URL, server.Client(), source)
+	drive.Wait = func(context.Context, time.Duration) error { return nil }
+	return drive, google
 }
 
 func TestAdapter(t *testing.T) {
@@ -69,7 +72,7 @@ func TestErrors(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			drive, google := connect(t, fakegoogle.Token)
-			google.FailNext(tt.status, tt.reason)
+			google.FailNext(5, tt.status, tt.reason)
 			if _, err := drive.Space(t.Context()); !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
 			}
@@ -120,4 +123,14 @@ type brokenNetwork struct{}
 
 func (brokenNetwork) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("connection lost")
+}
+
+func TestBusyGoogleIsRetried(t *testing.T) {
+	drive, google := connect(t, fakegoogle.Token)
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		google.FailNext(4, status, "")
+		if _, err := drive.Space(t.Context()); err != nil {
+			t.Fatalf("status %d: %v", status, err)
+		}
+	}
 }

@@ -27,6 +27,9 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 		if !file.Modified.Equal(modified) {
 			t.Fatalf("modified = %v, want %v", file.Modified, modified)
 		}
+		if file.ParentID != "" {
+			t.Fatalf("parent = %q, want none for the top folder", file.ParentID)
+		}
 		if got := listAll(t, a); len(got) != 1 || got[0].ID != file.ID {
 			t.Fatalf("list = %+v, want only %s", got, file.ID)
 		}
@@ -76,6 +79,24 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 		_, err := a.UploadPiece(t.Context(), session, 0, total, pattern(a.PieceSize()-1))
 		if !errors.Is(err, storage.ErrBadPiece) {
 			t.Fatalf("err = %v, want ErrBadPiece", err)
+		}
+	})
+
+	t.Run("changes since a cursor", func(t *testing.T) {
+		a := connect(t)
+		upload(t, a, "before.txt", []byte("1"))
+		cursor, err := a.Cursor(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := upload(t, a, "after.txt", []byte("2"))
+		changes, err := a.Changes(t.Context(), cursor)
+		if err != nil || len(changes.Changed) != 1 || changes.Changed[0] != after || len(changes.Removed) != 0 || changes.More {
+			t.Fatalf("changes = %+v, %v, want only %+v", changes, err, after)
+		}
+		changes, err = a.Changes(t.Context(), changes.Cursor)
+		if err != nil || len(changes.Changed) != 0 {
+			t.Fatalf("second time: %+v, %v, want nothing", changes, err)
 		}
 	})
 

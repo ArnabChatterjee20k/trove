@@ -7,6 +7,7 @@ Layout:
 - `cmd/trove`: starts the server
 - `internal/server`: API under `/api`, serves the web app
 - `internal/store`: SQLite, our own data (not files)
+- `internal/catalog`: keeps the file list in the store up to date
 - `internal/storage`: the `Adapter` interface; `storagetest` is the test suite every adapter must pass
 - `internal/storage/gdrive`: Google Drive adapter, our own HTTP client
 - `internal/fakegoogle`: in-memory Google API for tests
