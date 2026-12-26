@@ -61,7 +61,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	config := server.Config{App: app, Store: data, Password: password, Now: time.Now, PublicURL: publicURL, ThumbnailTime: 10 * time.Second, Wait: gdrive.Wait}
+	config := server.Config{App: app, Store: data, Password: password, Now: time.Now, PublicURL: publicURL, ThumbnailTime: 10 * time.Second, Wait: gdrive.Wait, Background: ctx, CopyEvery: time.Hour}
 	if id, secret := os.Getenv("GOOGLE_CLIENT_ID"), os.Getenv("GOOGLE_CLIENT_SECRET"); id != "" && secret != "" {
 		config.Google = gdrive.NewProvider(gdrive.ProviderConfig{
 			ClientID: id, ClientSecret: secret,
