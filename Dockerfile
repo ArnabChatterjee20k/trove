@@ -13,9 +13,12 @@ COPY cmd cmd
 COPY internal internal
 COPY web/web.go web/web.go
 COPY --from=web /app/web/dist web/dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /trove ./cmd/trove
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /trove ./cmd/trove && mkdir /data
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=server /trove /trove
+COPY --from=server --chown=nonroot:nonroot /data /data
+ENV DATA_DIR=/data
+VOLUME /data
 EXPOSE 8080
 ENTRYPOINT ["/trove"]

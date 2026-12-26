@@ -31,5 +31,14 @@ Block only for wrong results, lost data, a security hole, a crash or a broken ma
 ## Tests
 Fixed clock, time zone, seeds and data. No network. Never wait a fixed time. A random failure is a bug: fix it before the next feature.
 
+## More agents
+Only when tasks touch different files, each has its own "Done when", and `check` is reliable. Start with 2 builders, each in its own worktree. One coordinator merges, one at a time, tested with current main. More than 3 waiting pull requests: start nothing new. Send the 10-line task, not the history; reports are at most 8 lines.
+
+## Tokens
+Search, then read only the part needed. Long output goes to a file; show failures. Run independent commands together. Never poll. Script anything done twice. Issues only for lost data, crashes, security or plan needs; the rest goes under "Later" in STATUS.md.
+
+## Stop
+When the first usable version is done or everything left needs the owner. End background jobs, update STATUS.md, report what works, what doesn't and what was never tried for real.
+
 ## Owner
 Ask only about what PLAN.md lists under "Owner decides", together, with a recommendation. Two failed attempts at one idea means stop and try another cause.

@@ -2,6 +2,7 @@
 Several Google Drive accounts, shown as one drive in the browser.
 
 ## Run it
+Copy `.env.example` to `.env` and choose a password. Then:
 ```sh
 docker compose up --build --detach
 ```

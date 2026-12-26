@@ -5,17 +5,22 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"trove/internal/server"
+	"trove/internal/store"
 	"trove/web"
 )
+
+const minPassword = 12
 
 func main() {
 	if err := run(); err != nil {
@@ -27,13 +32,23 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	password := os.Getenv("TROVE_PASSWORD")
+	if len(password) < minPassword {
+		return fmt.Errorf("set TROVE_PASSWORD in .env to at least %d characters", minPassword)
+	}
+	data, err := store.Open(ctx, filepath.Join(cmp.Or(os.Getenv("DATA_DIR"), "data"), "trove.db"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = data.Close() }()
+
 	app, err := fs.Sub(web.Dist, "dist")
 	if err != nil {
 		return err
 	}
 	srv := &http.Server{
 		Addr:              cmp.Or(os.Getenv("LISTEN"), ":8080"),
-		Handler:           server.New(app),
+		Handler:           server.New(server.Config{App: app, Store: data, Password: password, Now: time.Now}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	failed := make(chan error, 1)

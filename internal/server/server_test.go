@@ -4,16 +4,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"testing/fstest"
-
-	"trove/internal/server"
 )
 
 func TestRoutes(t *testing.T) {
-	handler := server.New(fstest.MapFS{
-		"index.html":    {Data: []byte("the app")},
-		"assets/app.js": {Data: []byte("code")},
-	})
+	handler, _ := start(t)
 	for _, tt := range []struct {
 		path   string
 		status int
@@ -25,7 +19,8 @@ func TestRoutes(t *testing.T) {
 		{"/assets/app.js", 200, "code", "public, max-age=31536000, immutable"},
 		{"/assets/old.js", 404, "not found", ""},
 		{"/api/health", 200, `{"status":"ok"}`, ""},
-		{"/api/unknown", 404, "not found", ""},
+		{"/api/session", 401, "Log in first", ""},
+		{"/api/unknown", 401, "Log in first", ""},
 	} {
 		t.Run(tt.path, func(t *testing.T) {
 			w := httptest.NewRecorder()

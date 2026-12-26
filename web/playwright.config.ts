@@ -8,8 +8,13 @@ export default defineConfig({
   reporter: "line",
   use: { baseURL: address, timezoneId: "UTC", locale: "en-GB" },
   webServer: {
-    command: "../bin/trove",
-    env: { LISTEN: "127.0.0.1:18080" },
+    command:
+      "rm -rf test-results/data && mkdir -p test-results/data && ../bin/trove",
+    env: {
+      LISTEN: "127.0.0.1:18080",
+      DATA_DIR: "test-results/data",
+      TROVE_PASSWORD: "e2e-test-password",
+    },
     url: `${address}/api/health`,
   },
 });
