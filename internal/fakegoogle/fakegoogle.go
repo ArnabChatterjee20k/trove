@@ -46,6 +46,7 @@ type Google struct {
 	changes      []string
 	reads        int
 	oldestCursor int
+	cut          bool
 
 	codes     map[string]signIn
 	signedOut bool
@@ -156,12 +157,16 @@ func (g *Google) add(meta metadata, content []byte) string {
 	return g.store(meta, content).meta.ID
 }
 
-// Truncate loses the end of a file's content without changing its size.
-func (g *Google) Truncate(id string, size int) {
+// Replace gives a file new content, as an edit on another device would.
+func (g *Google) Replace(id string, content []byte) {
+	g.change(id, func(f *file) { f.content = content })
+}
+
+// CutDownloads breaks the connection halfway through every download.
+func (g *Google) CutDownloads() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	f := g.find(id)
-	f.content = f.content[:size]
+	g.cut = true
 }
 
 // Rename changes a file's name.
@@ -282,6 +287,11 @@ func (g *Google) download(w http.ResponseWriter, r *http.Request) {
 	case f == nil:
 		writeError(w, http.StatusNotFound, "notFound")
 	case r.URL.Query().Get("alt") == "media":
+		w.Header().Set("Content-Length", strconv.Itoa(len(f.content)))
+		if g.cut {
+			_, _ = w.Write(f.content[:len(f.content)/2])
+			panic(http.ErrAbortHandler)
+		}
 		_, _ = w.Write(f.content)
 	default:
 		writeJSON(w, f.meta)

@@ -169,12 +169,12 @@ func (d *Drive) root(ctx context.Context) (string, error) {
 }
 
 // Open implements storage.Adapter.
-func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, error) {
+func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, int64, error) {
 	resp, err := d.get(ctx, "/drive/v3/files/"+url.PathEscape(id)+"?alt=media")
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return resp.Body, nil
+	return resp.Body, resp.ContentLength, nil
 }
 
 // StartUpload implements storage.Adapter. The session is a secret URL: anyone
@@ -368,6 +368,7 @@ func (d *Drive) send(ctx context.Context, token, method, target string, body []b
 	if header != nil {
 		req.Header = header.Clone()
 	}
+	req.Header.Set("Accept-Encoding", "identity") // compressed answers have no size
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := d.client.Do(req)
 	if err != nil {

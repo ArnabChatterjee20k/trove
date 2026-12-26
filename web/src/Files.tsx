@@ -32,6 +32,7 @@ export function Files({ path }: { path: string }) {
   const [listing, setListing] = useState<Folder>();
   const [emails, setEmails] = useState<Map<string, string>>();
   const [problems, setProblems] = useState<string[]>([]);
+  const [folderProblem, setFolderProblem] = useState("");
   const [synced, setSynced] = useState(false);
 
   useEffect(() => {
@@ -57,11 +58,14 @@ export function Files({ path }: { path: string }) {
       : "";
     api(`/files${query}`, { signal: stop.signal })
       .then((response) => response.json())
-      .then(setListing)
+      .then((found: Folder) => {
+        setListing(found);
+        setFolderProblem("");
+      })
       .catch((error) => {
         if (stop.signal.aborted) return;
         setListing({ path: [], files: [] });
-        setProblems([errorText(error)]);
+        setFolderProblem(errorText(error));
       });
     return () => stop.abort();
   }, [account, folder, synced]);
@@ -74,7 +78,7 @@ export function Files({ path }: { path: string }) {
       </p>
     );
 
-  const empty = listing?.files.length === 0 && problems.length === 0;
+  const empty = listing?.files.length === 0 && !folderProblem;
   return (
     <section>
       <nav aria-label="Folders" className="crumbs">
@@ -85,7 +89,7 @@ export function Files({ path }: { path: string }) {
           </Link>
         ))}
       </nav>
-      {problems.map((problem) => (
+      {[...problems, folderProblem].filter(Boolean).map((problem) => (
         <p role="alert" key={problem}>
           {problem}
         </p>

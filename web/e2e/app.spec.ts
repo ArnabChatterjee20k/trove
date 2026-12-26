@@ -51,6 +51,9 @@ test("browse folders and download a file", async ({ page }) => {
     "sunscreen and a hat\n",
   );
 
+  await page.goBack();
+  await expect(page.getByRole("link", { name: "notes.txt" })).toBeVisible();
+  await page.goForward();
   await page.reload();
   await expect(file).toBeVisible();
   await page.goBack();

@@ -154,8 +154,9 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var content io.ReadCloser
+	var size int64
 	if err == nil {
-		content, err = s.open(r.Context(), accountID, fileID)
+		content, size, err = s.open(r.Context(), accountID, fileID)
 	}
 	switch {
 	case errors.Is(err, storage.ErrNotFound):
@@ -173,26 +174,28 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 	// Always a download with a neutral type, so a stored web page can't run here.
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Name}))
-	w.Header().Set("Content-Length", strconv.FormatInt(file.Size, 10))
+	if size >= 0 { // not file.Size, which can be older than the content
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	if n, err := io.Copy(w, content); err != nil || n != file.Size {
-		log.Printf("download stopped after %d of %d bytes: %v", n, file.Size, err)
+	if n, err := io.Copy(w, content); err != nil {
+		log.Printf("download stopped after %d of %d bytes: %v", n, size, err)
 		panic(http.ErrAbortHandler) // breaks the connection, so the browser reports a failed download
 	}
 }
 
-func (s *server) open(ctx context.Context, accountID, fileID string) (io.ReadCloser, error) {
+func (s *server) open(ctx context.Context, accountID, fileID string) (io.ReadCloser, int64, error) {
 	accounts, err := s.Store.Accounts(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	i := slices.IndexFunc(accounts, func(a store.ConnectedAccount) bool { return a.ID == accountID })
 	if i < 0 {
-		return nil, storage.ErrNotFound
+		return nil, 0, storage.ErrNotFound
 	}
 	adapter, err := s.adapter(accounts[i])
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	return adapter.Open(ctx, fileID)
 }

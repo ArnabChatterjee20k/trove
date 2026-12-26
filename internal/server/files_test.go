@@ -96,25 +96,34 @@ func TestDownload(t *testing.T) {
 	wantStatus(t, send(handler, "GET", "/api/accounts/other/files/"+page+"/content", "", cookie), http.StatusNotFound)
 }
 
-func TestShortDownloadFails(t *testing.T) {
+func TestDownloadOverTheNetwork(t *testing.T) {
 	google := fakegoogle.New()
-	id := google.AddFile("a.bin", make([]byte, 100))
+	id := google.AddFile("report.csv", make([]byte, 90_000))
 	handler, cookie := connected(t, google)
-	google.Truncate(id, 40)
 	server := httptest.NewServer(handler)
 	defer server.Close()
+	download := func() ([]byte, error) {
+		r, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+"/api/accounts/account-1/files/"+id+"/content", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.AddCookie(cookie)
+		resp, err := server.Client().Do(r)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		return io.ReadAll(resp.Body)
+	}
 
-	r, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+"/api/accounts/account-1/files/"+id+"/content", nil)
-	if err != nil {
-		t.Fatal(err)
+	for _, size := range []int{200_000, 40_000} { // changed since the last sync
+		google.Replace(id, make([]byte, size))
+		if got, err := download(); err != nil || len(got) != size {
+			t.Fatalf("got %d bytes, %v, want %d", len(got), err, size)
+		}
 	}
-	r.AddCookie(cookie)
-	resp, err := server.Client().Do(r)
-	if err == nil {
-		_, err = io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-	}
-	if err == nil {
-		t.Fatal("a download that stopped early looked complete")
+	google.CutDownloads()
+	if got, err := download(); err == nil {
+		t.Fatalf("a download cut off after %d bytes looked complete", len(got))
 	}
 }

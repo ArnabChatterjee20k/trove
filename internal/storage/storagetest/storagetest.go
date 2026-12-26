@@ -101,7 +101,7 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 	})
 
 	t.Run("missing file", func(t *testing.T) {
-		_, err := connect(t).Open(t.Context(), "does-not-exist")
+		_, _, err := connect(t).Open(t.Context(), "does-not-exist")
 		if !errors.Is(err, storage.ErrNotFound) {
 			t.Fatalf("err = %v, want ErrNotFound", err)
 		}
@@ -179,14 +179,14 @@ func listAll(t *testing.T, a storage.Adapter) []storage.File {
 
 func download(t *testing.T, a storage.Adapter, id string) []byte {
 	t.Helper()
-	r, err := a.Open(t.Context(), id)
+	r, size, err := a.Open(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = r.Close() }()
 	b, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || (size >= 0 && size != int64(len(b))) {
+		t.Fatalf("read %d bytes of %d, %v", len(b), size, err)
 	}
 	return b
 }
