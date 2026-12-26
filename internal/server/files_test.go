@@ -138,6 +138,7 @@ func TestSearch(t *testing.T) {
 	google.AddFile("100%.txt", nil)
 	google.AddFile("cafe\u0301.txt", nil) // an accent as a Mac writes it
 	google.AddFile("ΟΔΟΣ.txt", nil)
+	google.AddFile("İstanbul.pdf", nil)
 	old := google.AddFolder("Old", "")
 	google.AddFileIn(old, "old beach.jpg", nil)
 	handler, cookie := connected(t, google)
@@ -150,6 +151,7 @@ func TestSearch(t *testing.T) {
 		"%":            ">100%.txt",
 		"caf\u00e9":    ">cafe\u0301.txt",
 		"οδος":         ">ΟΔΟΣ.txt",
+		"istanbul":     ">İstanbul.pdf",
 		"_":            "",
 		"beach nobody": "",
 		"  ":           "",

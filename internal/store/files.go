@@ -139,7 +139,7 @@ func (s *Store) Folder(ctx context.Context, accountID, folderID string) ([]stora
 // Accents can be written in two ways, and Macs use the other one.
 func (s *Store) Search(ctx context.Context, words []string) ([]StoredFile, error) {
 	fold := cases.Fold()
-	simple := func(text string) string { return norm.NFC.String(fold.String(norm.NFC.String(text))) }
+	simple := func(text string) string { return norm.NFC.String(fold.String(strings.ToLower(norm.NFC.String(text)))) }
 	wanted := make([]string, len(words))
 	for i, word := range words {
 		wanted[i] = simple(word)
