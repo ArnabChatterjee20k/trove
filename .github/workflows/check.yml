@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: echo "TROVE_PASSWORD=only-for-this-ci-run" > .env
+      - run: printf "TROVE_PASSWORD=only-for-this-ci-run\nTROVE_KEY=$(openssl rand -hex 32)\n" > .env
       - run: docker compose up --build --detach
       - name: The app answers
         run: curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 http://localhost:8080/api/health

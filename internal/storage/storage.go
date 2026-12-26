@@ -38,6 +38,24 @@ type Adapter interface {
 	UploadProgress(ctx context.Context, session string, total int64) (Progress, error)
 }
 
+// Provider is a kind of storage that accounts can be connected from.
+type Provider interface {
+	// SignInURL is where the owner allows access. The verifier is a one-time
+	// secret that Connect needs again.
+	SignInURL(state, verifier string) string
+	// Connect turns the code from a finished sign-in into an account and the
+	// secret that opens it from now on.
+	Connect(ctx context.Context, code, verifier string) (Account, string, error)
+	// Open returns the adapter for a connected account.
+	Open(secret string) Adapter
+}
+
+// Account identifies a connected account at its provider.
+type Account struct {
+	ID    string
+	Email string
+}
+
 // Space is an account's storage in bytes.
 type Space struct {
 	Used int64

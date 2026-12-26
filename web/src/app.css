@@ -26,3 +26,20 @@ button {
   font: inherit;
   padding: 0.6rem;
 }
+
+.accounts {
+  display: grid;
+  gap: 1.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.accounts li {
+  display: grid;
+  gap: 0.4rem;
+  justify-items: start;
+}
+
+meter {
+  width: 100%;
+}

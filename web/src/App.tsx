@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Accounts } from "./Accounts";
 import { ApiError, api, errorText } from "./api";
 import { Login } from "./Login";
 
@@ -40,7 +41,7 @@ export function App() {
       )}
       {session.state === "in" && (
         <>
-          <p>You're logged in. No Google account is connected yet.</p>
+          <Accounts />
           <button type="button" onClick={logout}>
             Log out
           </button>

@@ -15,8 +15,14 @@ import (
 	"time"
 )
 
-// Token is the only access token the fake accepts.
-const Token = "fake-access-token"
+// What the fake hands out and accepts.
+const (
+	Token        = "fake-access-token"
+	RefreshToken = "fake-refresh-token"
+	ClientID     = "fake-client"
+	ClientSecret = "fake-client-secret"
+	Email        = "owner@example.com"
+)
 
 // RootID is the ID of the account's top folder.
 const RootID = "root-folder"
@@ -34,6 +40,11 @@ type Google struct {
 	uploads map[string]*upload
 	nextID  int
 	fail    *failure
+
+	codes     map[string]signIn
+	signedOut bool
+	expired   bool // the access token
+	refreshes int
 }
 
 type file struct {
@@ -65,7 +76,7 @@ type failure struct {
 
 // New returns an empty account with 15 GB of space.
 func New() *Google {
-	g := &Google{Limit: 15 << 30, PageSize: 1000, uploads: map[string]*upload{}, mux: http.NewServeMux()}
+	g := &Google{Limit: 15 << 30, PageSize: 1000, uploads: map[string]*upload{}, codes: map[string]signIn{}, mux: http.NewServeMux()}
 	g.mux.HandleFunc("GET /drive/v3/about", g.about)
 	g.mux.HandleFunc("GET /drive/v3/files", g.list)
 	g.mux.HandleFunc("GET /drive/v3/files/{id}", g.download)
@@ -78,7 +89,15 @@ func New() *Google {
 func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer "+Token {
+	switch r.URL.Path {
+	case "/o/oauth2/v2/auth":
+		g.signIn(w, r)
+		return
+	case "/token":
+		g.token(w, r)
+		return
+	}
+	if g.signedOut || g.expired || r.Header.Get("Authorization") != "Bearer "+Token {
 		writeError(w, http.StatusUnauthorized, "authError")
 		return
 	}
@@ -115,10 +134,13 @@ func (g *Google) ExpireUploads() {
 }
 
 func (g *Google) about(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, map[string]any{"storageQuota": map[string]string{
-		"limit": strconv.FormatInt(g.Limit, 10),
-		"usage": strconv.FormatInt(g.used(), 10),
-	}})
+	writeJSON(w, map[string]any{
+		"user": map[string]string{"permissionId": "account-1", "emailAddress": Email},
+		"storageQuota": map[string]string{
+			"limit": strconv.FormatInt(g.Limit, 10),
+			"usage": strconv.FormatInt(g.used(), 10),
+		},
+	})
 }
 
 func (g *Google) list(w http.ResponseWriter, r *http.Request) {
