@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -116,6 +117,62 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 		if got, err := a.Stat(t.Context(), day.ID); err != nil || got != day {
 			t.Fatalf("stat = %+v, %v, want %+v", got, err, day)
 		}
+	})
+
+	t.Run("move", func(t *testing.T) {
+		a := connect(t)
+		file := upload(t, a, "a.txt", []byte("1"))
+		folder, err := a.CreateFolder(t.Context(), "Trip", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, parent := range []string{folder.ID, folder.ID, ""} {
+			file.ParentID = parent
+			if got, err := a.Move(t.Context(), file.ID, parent); err != nil || got != file {
+				t.Fatalf("to %q: %+v, %v, want %+v", parent, got, err, file)
+			}
+		}
+	})
+
+	t.Run("list the trash and restore", func(t *testing.T) {
+		a := connect(t)
+		folder, err := a.CreateFolder(t.Context(), "Trip", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := upload(t, a, "a.txt", []byte("1"))
+		if file, err = a.Move(t.Context(), file.ID, folder.ID); err != nil {
+			t.Fatal(err)
+		}
+		wantTrash := func(want ...string) {
+			t.Helper()
+			page, err := a.ListTrash(t.Context(), "")
+			var got []string
+			for _, f := range page.Files {
+				got = append(got, f.ID)
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("trash = %v, %v, want %v", got, err, want)
+			}
+		}
+		wantTrash()
+		if err := a.Trash(t.Context(), folder.ID); err != nil {
+			t.Fatal(err)
+		}
+		wantTrash(folder.ID) // the file is only there because of its folder
+		if _, err := a.Restore(t.Context(), folder.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Trash(t.Context(), file.ID); err != nil {
+			t.Fatal(err)
+		}
+		wantTrash(file.ID)
+		if got, err := a.Restore(t.Context(), file.ID); err != nil || got != file {
+			t.Fatalf("restored %+v, %v, want %+v", got, err, file)
+		}
+		wantTrash()
 	})
 
 	t.Run("rename", func(t *testing.T) {

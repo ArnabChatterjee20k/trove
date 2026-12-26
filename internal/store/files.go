@@ -143,7 +143,21 @@ func (s *Store) FindFolders(ctx context.Context, accountID, parentID, name strin
 
 // AddFile puts one file on the list.
 func (s *Store) AddFile(ctx context.Context, accountID string, f storage.File) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error { return putFiles(ctx, tx, accountID, []storage.File{f}) })
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := putFiles(ctx, tx, accountID, []storage.File{f}); err != nil {
+			return err
+		}
+		return showOrphans(ctx, tx, accountID, []storage.File{f})
+	})
+}
+
+// RemoveTree takes a file off the list, or a folder with everything in it.
+func (s *Store) RemoveTree(ctx context.Context, accountID, id string) error {
+	_, err := s.db.ExecContext(ctx, `WITH RECURSIVE tree (id) AS (
+			VALUES (?2)
+			UNION SELECT files.id FROM files JOIN tree ON files.account_id = ?1 AND files.parent_id = tree.id
+		) DELETE FROM files WHERE account_id = ?1 AND id IN (SELECT id FROM tree)`, accountID, id)
+	return err
 }
 
 func (s *Store) findFiles(ctx context.Context, where string, args ...any) ([]StoredFile, error) {
