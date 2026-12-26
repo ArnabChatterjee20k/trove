@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -28,6 +29,8 @@ type Config struct {
 	// ThumbnailTime is how long one thumbnail may take. Stuck ones would use up
 	// the browser's connections.
 	ThumbnailTime time.Duration
+	// Wait pauses before trying again.
+	Wait func(ctx context.Context, d time.Duration) error
 }
 
 type server struct {
@@ -56,6 +59,7 @@ func New(config Config) http.Handler {
 	private.HandleFunc("GET /api/accounts", s.listAccounts)
 	private.HandleFunc("DELETE /api/accounts/{id}", s.disconnect)
 	private.HandleFunc("GET /api/accounts/{account}/files/{file}/content", s.download)
+	private.HandleFunc("GET /api/accounts/{account}/files/{file}/zip", s.downloadFolder)
 	private.HandleFunc("GET /api/accounts/{account}/files/{file}/preview", s.preview)
 	private.HandleFunc("GET /api/accounts/{account}/files/{file}/thumbnail", s.thumbnail)
 	private.HandleFunc("PATCH /api/accounts/{account}/files/{file}", s.changeFile)

@@ -77,6 +77,18 @@ test("look at a picture and a text file", async ({ page }) => {
   await expect(viewer).toBeHidden();
 });
 
+test("download a folder", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Change Trip to Goa" }).click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name: "Download as ZIP" }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("Trip to Goa.zip");
+  const zip = await readFile(await download.path());
+  expect(zip.includes("sunscreen and a hat\n")).toBe(true);
+});
+
 test("closing a picture stops loading it", async ({ page }) => {
   await login(page);
   await page.getByRole("link", { name: "Trip to Goa" }).click();
