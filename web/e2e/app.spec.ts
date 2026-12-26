@@ -118,3 +118,31 @@ test("search in every folder and open a result", async ({ page }) => {
   await page.goBack();
   await expect(words).toHaveValue("goa");
 });
+
+test("odd searches survive a reload", async ({ page }) => {
+  await login(page);
+  const words = page.getByRole("searchbox");
+  for (const odd of ["index.html", "..", "a/../b", "50%&q=x#y"]) {
+    await words.fill(odd);
+    await words.press("Enter");
+    await expect(page.getByText(`Results for “${odd}”`)).toBeVisible();
+    await page.reload();
+    await expect(words).toHaveValue(odd);
+  }
+  await page.goto("/folder/%FF/%FF");
+  await expect(page.getByRole("alert")).toBeVisible();
+});
+
+test("old results don't show under a new search", async ({ page }) => {
+  await login(page);
+  const words = page.getByRole("searchbox");
+  const notes = page.getByRole("link", { name: "notes.txt" });
+  await words.fill("notes");
+  await words.press("Enter");
+  await expect(notes).toBeVisible();
+  await page.route("**/api/search*", () => {}); // never answers
+  await words.fill("budget");
+  await words.press("Enter");
+  await expect(page.getByText("Results for “budget”")).toBeVisible();
+  await expect(notes).toBeHidden();
+});

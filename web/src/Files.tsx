@@ -2,7 +2,7 @@ import { type ChangeEvent, type FormEvent, useEffect, useState } from "react";
 import type { AccountsAnswer } from "./Accounts";
 import { api, errorText } from "./api";
 import { formatBytes } from "./format";
-import { goTo, Link } from "./router";
+import { goTo, Link, useQuery } from "./router";
 import { uploads, useUploads } from "./uploads";
 
 interface File {
@@ -18,6 +18,9 @@ interface File {
 }
 
 interface Listing {
+  /** What was asked for, so an older answer is never shown for something else. */
+  from: string;
+  problem?: string;
   path?: { id: string; name: string }[];
   files: File[];
   /** Whether the search found more than it shows. */
@@ -28,18 +31,30 @@ const encode = encodeURIComponent;
 const folderPath = (account: string, id: string) =>
   `/folder/${encode(account)}/${encode(id)}`;
 
+/** Reads one part of an address. A broken one stays as it is. */
+function decode(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
+
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
 export function Files({ path }: { path: string }) {
-  const [, page, first = "", second = ""] = path
-    .split("/")
-    .map(decodeURIComponent);
-  const search = page === "search" ? first : "";
+  const [, page, first = "", second = ""] = path.split("/").map(decode);
+  const words = useQuery().get("q") ?? "";
+  const search = page === "search" ? words : "";
   const [account, folder] = page === "folder" ? [first, second] : ["", ""];
-  const [listing, setListing] = useState<Listing>();
+  let from = "/files";
+  if (search) from = `/search?q=${encode(search)}`;
+  else if (folder)
+    from = `/files?account=${encode(account)}&folder=${encode(folder)}`;
+  const [answer, setAnswer] = useState<Listing>();
+  const listing = answer?.from === from ? answer : undefined;
   const [emails, setEmails] = useState<Map<string, string>>();
   const [problems, setProblems] = useState<string[]>([]);
-  const [folderProblem, setFolderProblem] = useState("");
   const [synced, setSynced] = useState(false);
   const [chosen, setChosen] = useState("");
   const uploaded = useUploads().filter(
@@ -64,23 +79,15 @@ export function Files({ path }: { path: string }) {
   // or an upload has finished.
   useEffect(() => {
     const stop = new AbortController();
-    let from = "/files";
-    if (search) from = `/search?q=${encode(search)}`;
-    else if (folder)
-      from = `/files?account=${encode(account)}&folder=${encode(folder)}`;
     api(from, { signal: stop.signal })
       .then((response) => response.json())
-      .then((found: Listing) => {
-        setListing(found);
-        setFolderProblem("");
-      })
+      .then((found: Omit<Listing, "from">) => setAnswer({ ...found, from }))
       .catch((error) => {
         if (stop.signal.aborted) return;
-        setListing({ files: [] });
-        setFolderProblem(errorText(error));
+        setAnswer({ from, files: [], problem: errorText(error) });
       });
     return () => stop.abort();
-  }, [account, folder, search, synced, uploaded]);
+  }, [from, synced, uploaded]);
 
   if (emails?.size === 0)
     return (
@@ -102,10 +109,10 @@ export function Files({ path }: { path: string }) {
     event.preventDefault();
     const words = new FormData(event.currentTarget).get("words");
     const wanted = String(words).trim();
-    goTo(wanted ? `/search/${encode(wanted)}` : "/");
+    goTo(wanted ? `/search?q=${encode(wanted)}` : "/");
   }
 
-  const empty = listing?.files.length === 0 && !folderProblem;
+  const empty = listing?.files.length === 0 && !listing.problem;
   return (
     <section>
       <search>
@@ -152,12 +159,13 @@ export function Files({ path }: { path: string }) {
           )}
         </div>
       )}
-      {[...problems, folderProblem].filter(Boolean).map((problem) => (
+      {[...problems, listing?.problem ?? ""].filter(Boolean).map((problem) => (
         <p role="alert" key={problem}>
           {problem}
         </p>
       ))}
       {!synced && <p role="status">Checking Google for changes…</p>}
+      {!listing && synced && <p role="status">Loading…</p>}
       {empty && synced && (
         <p>{search ? "Nothing has this name." : "This folder is empty."}</p>
       )}

@@ -15,6 +15,13 @@ export function usePath(): string {
   return useSyncExternalStore(subscribe, () => location.pathname);
 }
 
+/** The part of the address after "?". */
+export function useQuery(): URLSearchParams {
+  return new URLSearchParams(
+    useSyncExternalStore(subscribe, () => location.search),
+  );
+}
+
 export function goTo(path: string) {
   history.pushState(null, "", path);
   window.dispatchEvent(new Event(moved));

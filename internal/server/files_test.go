@@ -136,6 +136,8 @@ func TestSearch(t *testing.T) {
 	beach := google.AddFolder("Beach photos", trip)
 	google.AddFileIn(beach, "ÉTÉ beach 1.jpg", nil)
 	google.AddFile("100%.txt", nil)
+	google.AddFile("cafe\u0301.txt", nil) // an accent as a Mac writes it
+	google.AddFile("ΟΔΟΣ.txt", nil)
 	old := google.AddFolder("Old", "")
 	google.AddFileIn(old, "old beach.jpg", nil)
 	handler, cookie := connected(t, google)
@@ -146,6 +148,8 @@ func TestSearch(t *testing.T) {
 		"beach":        "Trip>Beach photos|Trip / Beach photos>ÉTÉ beach 1.jpg",
 		" 1  été ":     "Trip / Beach photos>ÉTÉ beach 1.jpg",
 		"%":            ">100%.txt",
+		"caf\u00e9":    ">cafe\u0301.txt",
+		"οδος":         ">ΟΔΟΣ.txt",
 		"_":            "",
 		"beach nobody": "",
 		"  ":           "",
