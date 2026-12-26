@@ -1,0 +1,85 @@
+import { useEffect, useRef, useState } from "react";
+import { api, errorText } from "./api";
+import type { File } from "./Files";
+
+/** Changes a file on the server. "file" only needs to say which one. */
+export function change(
+  file: Pick<File, "accountId" | "id">,
+  what: { name: string } | { parentId: string } | "trash" | "restore",
+): Promise<Response> {
+  const path = `/accounts/${encodeURIComponent(file.accountId)}/files/${encodeURIComponent(file.id)}`;
+  if (what === "trash") return api(path, { method: "DELETE" });
+  if (what === "restore") return api(`${path}/restore`, { method: "POST" });
+  return api(path, { method: "PATCH", body: JSON.stringify(what) });
+}
+
+/** What can be done with one file, shown over the page. */
+export function FileMenu({
+  file,
+  onMove,
+  onChanged,
+  onClose,
+}: {
+  file: File;
+  onMove: () => void;
+  onChanged: () => void;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [name, setName] = useState(file.name);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+
+  useEffect(() => {
+    dialog.current?.showModal();
+    dialog.current?.focus(); // not the name, which opens a phone's keyboard
+  }, []);
+
+  async function run(what: { name: string } | "trash") {
+    setBusy(true);
+    setProblem("");
+    try {
+      await change(file, what);
+      onChanged();
+      onClose();
+    } catch (error) {
+      setProblem(errorText(error));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <dialog ref={dialog} tabIndex={-1} aria-label={file.name} onClose={onClose}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          run({ name: name.trim() });
+        }}
+      >
+        <label>
+          Name
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        {problem && <p role="alert">{problem}</p>}
+        <button
+          type="submit"
+          disabled={busy || !name.trim() || name.trim() === file.name}
+        >
+          Rename
+        </button>
+        <button type="button" disabled={busy} onClick={onMove}>
+          Move to another folder
+        </button>
+        <button type="button" disabled={busy} onClick={() => run("trash")}>
+          Move to trash
+        </button>
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
+      </form>
+    </dialog>
+  );
+}

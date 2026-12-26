@@ -197,3 +197,32 @@ test("make a folder and upload a folder twice", async ({ page }, info) => {
   await expect(page.getByText("0 uploaded, 2 already there")).toBeVisible();
   await expect(page.getByRole("link", { name: "Photos" })).toHaveCount(1);
 });
+
+test("rename, move, trash and restore a file", async ({ page }) => {
+  await login(page);
+  const row = (name: string) => page.getByRole("link", { name });
+  await page.getByRole("button", { name: "Change notes.txt" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("shopping.txt");
+  await page.getByRole("button", { name: "Rename" }).click();
+  await expect(row("shopping.txt")).toBeVisible();
+  await expect(row("notes.txt")).toBeHidden();
+
+  await page.getByRole("button", { name: "Change shopping.txt" }).click();
+  await page.getByRole("button", { name: "Move to another folder" }).click();
+  await row("Trip to Goa").click();
+  await page.getByRole("button", { name: "Move here" }).click();
+  await expect(row("shopping.txt")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Move here" })).toBeHidden();
+
+  await page.getByRole("button", { name: "Change shopping.txt" }).click();
+  await page.getByRole("button", { name: "Move to trash" }).click();
+  await expect(row("packing list.txt")).toBeVisible();
+  await expect(row("shopping.txt")).toBeHidden();
+
+  await page.getByRole("link", { name: "Trash" }).click();
+  await page.getByRole("button", { name: "Restore shopping.txt" }).click();
+  await expect(page.getByText("The trash is empty.")).toBeVisible();
+  await page.getByRole("link", { name: "Files", exact: true }).click();
+  await row("Trip to Goa").click();
+  await expect(row("shopping.txt")).toBeVisible();
+});
