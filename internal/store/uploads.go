@@ -19,6 +19,8 @@ type Upload struct {
 	Modified  time.Time
 	Session   string
 	Received  int64
+	// Unanswered says that a piece was sent and its answer never came.
+	Unanswered bool
 	// Hashes holds the state of the checksum at HashedFrom and at every step
 	// after it, because a broken connection can end anywhere in a piece.
 	HashedFrom int64
@@ -38,7 +40,7 @@ func (s *Store) AddUpload(ctx context.Context, u Upload, now, oldest time.Time) 
 	return err
 }
 
-const uploadColumns = "id, account_id, folder_id, name, size, modified, session, received, hashed_from, hashes"
+const uploadColumns = "id, account_id, folder_id, name, size, modified, session, received, unanswered, hashed_from, hashes"
 
 // Upload returns an unfinished upload, or storage.ErrNotFound.
 func (s *Store) Upload(ctx context.Context, id string) (Upload, error) {
@@ -58,7 +60,7 @@ func (s *Store) scanUpload(row *sql.Row) (Upload, error) {
 	var u Upload
 	var modified int64
 	var sealed []byte
-	err := row.Scan(&u.ID, &u.AccountID, &u.FolderID, &u.Name, &u.Size, &modified, &sealed, &u.Received, &u.HashedFrom, &u.Hashes)
+	err := row.Scan(&u.ID, &u.AccountID, &u.FolderID, &u.Name, &u.Size, &modified, &sealed, &u.Received, &u.Unanswered, &u.HashedFrom, &u.Hashes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Upload{}, storage.ErrNotFound
 	}
@@ -75,8 +77,8 @@ func (s *Store) scanUpload(row *sql.Row) (Upload, error) {
 
 // SaveProgress stores how far an upload is.
 func (s *Store) SaveProgress(ctx context.Context, u Upload) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE uploads SET received = ?, hashed_from = ?, hashes = ? WHERE id = ?",
-		u.Received, u.HashedFrom, u.Hashes, u.ID)
+	_, err := s.db.ExecContext(ctx, "UPDATE uploads SET received = ?, unanswered = ?, hashed_from = ?, hashes = ? WHERE id = ?",
+		u.Received, u.Unanswered, u.HashedFrom, u.Hashes, u.ID)
 	return err
 }
 

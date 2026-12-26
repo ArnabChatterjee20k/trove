@@ -266,3 +266,92 @@ func TestTwoTabsShareOneUpload(t *testing.T) {
 		t.Fatal("the same file is being uploaded twice")
 	}
 }
+
+// wantRetried uploads a.txt again and checks that a good copy is there, next to
+// nothing else that has its name.
+func (b browser) wantRetried() {
+	b.t.Helper()
+	wantSync(b.t, b.handler, b.cookie, "")
+	again := b.start("a.txt", 5)
+	if again.Done {
+		b.t.Fatal("a damaged copy counts as uploaded")
+	}
+	b.want(b.piece(again.ID, again.Received, "hello"[again.Received:]), progress{Received: 5, Done: true})
+	b.wantStored("hello")
+}
+
+func TestDamagedCopyThatArrivesLate(t *testing.T) {
+	b, google := openBrowser(t)
+	google.CorruptNext()
+	google.DelayNext()
+	id := b.start("a.txt", 5).ID
+	b.want(b.piece(id, 0, "hello"), progress{Status: http.StatusServiceUnavailable})
+	b.want(b.call("GET", "/api/uploads/"+id, ""), progress{})
+	b.want(b.call("GET", "/api/uploads/"+id, ""), progress{Status: http.StatusBadGateway})
+	b.wantRetried()
+}
+
+func TestGoodCopyThatArrivesLate(t *testing.T) {
+	b, google := openBrowser(t)
+	google.DelayNext()
+	id := b.start("a.txt", 5).ID
+	b.piece(id, 0, "hello")
+	b.want(b.call("GET", "/api/uploads/"+id, ""), progress{})
+	b.want(b.call("GET", "/api/uploads/"+id, ""), progress{Received: 5, Done: true})
+	b.wantStored("hello")
+}
+
+func TestCancelAfterALostAnswer(t *testing.T) {
+	b, google := openBrowser(t)
+	google.CorruptNext()
+	google.DropAfter(5)
+	id := b.start("a.txt", 5).ID
+	b.piece(id, 0, "hello")
+	wantStatus(t, send(b.handler, "DELETE", "/api/uploads/"+id, "", b.cookie), http.StatusNoContent)
+	b.wantRetried()
+}
+
+func TestForgottenUploadIsNotTrusted(t *testing.T) {
+	path, google := filepath.Join(t.TempDir(), "trove.db"), fakegoogle.New()
+	handler, _ := startAt(t, path, google)
+	cookie := login(t, handler)
+	finish(t, handler, signIn(t, handler, cookie), cookie, "connected")
+	google.CorruptNext()
+	google.DropAfter(5)
+	first := browser{t, handler, cookie}
+	first.piece(first.start("a.txt", 5).ID, 0, "hello")
+
+	// A new database, as if the data volume was lost.
+	handler, cookie = connected(t, google)
+	wantFolder(t, handler, cookie, "", "a.txt.trove-partial")
+	b := browser{t, handler, cookie}
+	if b.start("a.txt", 5).Done {
+		t.Fatal("a damaged copy counts as uploaded")
+	}
+}
+
+func TestEditedFileIsNeverTrashed(t *testing.T) {
+	b, google := openBrowser(t)
+	id := b.start("a.txt", 5).ID
+	b.piece(id, 0, "hello")
+	var body struct{ Files []struct{ ID string } }
+	if err := json.NewDecoder(send(b.handler, "GET", "/api/files", "", b.cookie).Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	google.Replace(body.Files[0].ID, []byte("HELLO"))
+	b.call("GET", "/api/uploads/"+id, "")
+	b.start("a.txt", 5)
+	wantSync(t, b.handler, b.cookie, "")
+	b.wantStored("HELLO")
+}
+
+func TestLostAnswerToTheRename(t *testing.T) {
+	b, google := openBrowser(t)
+	google.DropRename()
+	id := b.start("a.txt", 5).ID
+	b.want(b.piece(id, 0, "hello"), progress{Status: http.StatusServiceUnavailable})
+	wantSync(t, b.handler, b.cookie, "")
+	google.Replace(google.IDs()[0], []byte("HELLO")) // edited before we ask again
+	b.want(b.start("a.txt", 5), progress{Received: 5, Done: true})
+	b.wantStored("HELLO")
+}

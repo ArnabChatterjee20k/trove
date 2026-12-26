@@ -48,12 +48,14 @@ type Google struct {
 	oldestCursor int
 	cut          bool
 
-	codes     map[string]signIn
-	signedOut bool
-	accept    int  // how much of the next piece arrives before the connection drops; -1 is normal
-	corrupt   bool // changes the next byte that arrives
-	expired   bool // the access token
-	refreshes int
+	codes      map[string]signIn
+	signedOut  bool
+	accept     int  // how much of the next piece arrives before the connection drops; -1 is normal
+	late       bool // the next piece arrives after the next question about it
+	dropRename bool
+	corrupt    bool // changes the next byte that arrives
+	expired    bool // the access token
+	refreshes  int
 }
 
 type file struct {
@@ -83,6 +85,7 @@ type upload struct {
 	meta    metadata
 	total   int64
 	content []byte
+	late    []byte
 	done    *file
 }
 
@@ -168,7 +171,7 @@ func (g *Google) add(meta metadata, content []byte) string {
 
 // Replace gives a file new content, as an edit on another device would.
 func (g *Google) Replace(id string, content []byte) {
-	g.change(id, func(f *file) { f.content = content })
+	g.change(id, func(f *file) { f.setContent(content) })
 }
 
 // CutDownloads breaks the connection halfway through every download.
@@ -242,6 +245,32 @@ func (g *Google) DropAfter(size int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.accept = size
+}
+
+// DelayNext drops the connection, and lets the piece arrive only after Google
+// was asked about it once.
+func (g *Google) DelayNext() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.late = true
+}
+
+// DropRename renames the next file but loses the answer.
+func (g *Google) DropRename() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.dropRename = true
+}
+
+// IDs returns every file ever stored, oldest first.
+func (g *Google) IDs() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ids := make([]string, len(g.files))
+	for i, f := range g.files {
+		ids[i] = f.meta.ID
+	}
+	return ids
 }
 
 // CorruptNext damages the next piece on its way.
@@ -357,14 +386,20 @@ func (g *Google) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	change := struct {
-		Trashed *bool `json:"trashed"`
-	}{&f.trashed}
+		Trashed      *bool      `json:"trashed"`
+		Name         *string    `json:"name"`
+		ModifiedTime *time.Time `json:"modifiedTime"`
+	}{&f.trashed, &f.meta.Name, &f.meta.ModifiedTime}
 	if err := json.NewDecoder(r.Body).Decode(&change); err != nil {
 		writeError(w, http.StatusBadRequest, "badRequest")
 		return
 	}
 	g.changes = append(g.changes, f.meta.ID)
-	writeJSON(w, f.meta)
+	if g.dropRename {
+		g.dropRename = false
+		panic(http.ErrAbortHandler)
+	}
+	writeJSON(w, changedFile{f.meta, g.inTrash(f), true})
 }
 
 func (g *Google) startUpload(w http.ResponseWriter, r *http.Request) {
@@ -393,6 +428,11 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	defer func() {
+		if len(piece) == 0 {
+			u.content, u.late = append(u.content, u.late...), nil
+		}
+	}()
 	dropped := false
 	contentRange := r.Header.Get("Content-Range")
 	if contentRange != fmt.Sprintf("bytes */%d", u.total) {
@@ -406,6 +446,10 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 		if g.corrupt && len(piece) > 0 {
 			piece[0]++
 			g.corrupt = false
+		}
+		if g.late {
+			g.late, u.late = false, piece
+			panic(http.ErrAbortHandler)
 		}
 		if g.accept >= 0 {
 			piece = piece[:min(g.accept, len(piece))]
@@ -431,19 +475,24 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Google) store(meta metadata, content []byte) *file {
-	sum := sha256.Sum256(content)
 	meta.ID = g.newID("file")
-	if !strings.HasPrefix(meta.MIMEType, "application/vnd.google-apps.") {
-		meta.Size = strconv.Itoa(len(content))
-		meta.SHA256Checksum = hex.EncodeToString(sum[:])
-	}
 	if len(meta.Parents) == 0 {
 		meta.Parents = []string{RootID}
 	}
-	f := &file{meta: meta, content: content}
+	f := &file{meta: meta}
+	f.setContent(content)
 	g.files = append(g.files, f)
 	g.changes = append(g.changes, meta.ID)
 	return f
+}
+
+func (f *file) setContent(content []byte) {
+	f.content = content
+	if !strings.HasPrefix(f.meta.MIMEType, "application/vnd.google-apps.") {
+		sum := sha256.Sum256(content)
+		f.meta.Size = strconv.Itoa(len(content))
+		f.meta.SHA256Checksum = hex.EncodeToString(sum[:])
+	}
 }
 
 func (g *Google) used() int64 {

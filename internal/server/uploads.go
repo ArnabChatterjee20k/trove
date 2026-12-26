@@ -31,6 +31,11 @@ const (
 	// pieceTime is enough for a piece at 30 KB per second.
 	pieceTime = 5 * time.Minute
 
+	// partial is added to a file's name until its checksum was compared. So a
+	// file with its real name is always a good copy, whatever Trove forgets,
+	// and only files with this ending may be moved to the trash by themselves.
+	partial = ".trove-partial"
+
 	// uploadTime stays below the week after which Google forgets an upload.
 	uploadTime = 6 * 24 * time.Hour
 )
@@ -116,7 +121,7 @@ func (s *server) beginUpload(ctx context.Context, u store.Upload, mimeType strin
 	}
 	u.ID = rand.Text()
 	u.Session, err = adapter.StartUpload(ctx, storage.NewFile{
-		Name: u.Name, ParentID: u.FolderID, MIMEType: mimeType, Size: u.Size, Modified: u.Modified,
+		Name: u.Name + partial, ParentID: u.FolderID, MIMEType: mimeType, Size: u.Size, Modified: u.Modified,
 	})
 	if err != nil {
 		return progressJSON{}, err
@@ -203,7 +208,7 @@ func (s *server) askProgress(ctx context.Context, id string) (progressJSON, erro
 		return progressJSON{}, err
 	}
 	progress, err := adapter.UploadProgress(ctx, u.Session, u.Size)
-	return s.settle(ctx, adapter, u, progress, err)
+	return s.settle(ctx, adapter, u, progress, false, err)
 }
 
 func (s *server) uploadPiece(w http.ResponseWriter, r *http.Request) {
@@ -222,8 +227,8 @@ func (s *server) uploadPiece(w http.ResponseWriter, r *http.Request) {
 	// supports this, and then there is nothing to do about it.
 	control := http.NewResponseController(w)
 	_ = control.SetReadDeadline(time.Now().Add(pieceTime))
-	defer func() { _ = control.SetReadDeadline(time.Time{}) }()
 	piece, err := io.ReadAll(http.MaxBytesReader(w, r.Body, pieceBytes))
+	_ = control.SetReadDeadline(time.Time{})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "This piece did not arrive completely.")
 		return
@@ -245,9 +250,9 @@ func (s *server) passOn(ctx context.Context, id string, offset int64, piece []by
 	if offset != u.Received { // sent twice, or from two tabs: say where we are
 		return progressJSON{ID: u.ID, Received: u.Received}, nil
 	}
-	if len(u.Hashes) > stateSize { // the last piece never got an answer
+	if u.Unanswered { // more may have arrived than we know
 		progress, err := adapter.UploadProgress(ctx, u.Session, u.Size)
-		return s.settle(ctx, adapter, u, progress, err)
+		return s.settle(ctx, adapter, u, progress, false, err)
 	}
 	step, end := adapter.PieceSize(), offset+int64(len(piece))
 	if end > u.Size || (end < u.Size && (len(piece) == 0 || int64(len(piece))%step != 0)) {
@@ -259,7 +264,7 @@ func (s *server) passOn(ctx context.Context, id string, offset int64, piece []by
 	if err != nil {
 		return progressJSON{}, err
 	}
-	u.HashedFrom = offset
+	u.HashedFrom, u.Unanswered = offset, true
 	if u.Hashes, err = hashSteps(start, piece, step); err != nil {
 		return progressJSON{}, err
 	}
@@ -267,66 +272,88 @@ func (s *server) passOn(ctx context.Context, id string, offset int64, piece []by
 		return progressJSON{}, err
 	}
 	progress, err := adapter.UploadPiece(ctx, u.Session, offset, u.Size, piece)
-	return s.settle(ctx, adapter, u, progress, err)
+	return s.settle(ctx, adapter, u, progress, true, err)
 }
 
-// settle records what the storage answered and finishes the upload when complete.
-func (s *server) settle(ctx context.Context, adapter storage.Adapter, u store.Upload, p storage.Progress, err error) (progressJSON, error) {
+// settle records what the storage answered and finishes the upload when
+// complete. fresh means that the file, if any, was completed just now.
+func (s *server) settle(ctx context.Context, adapter storage.Adapter, u store.Upload, p storage.Progress, fresh bool, err error) (progressJSON, error) {
 	// The storage has already acted, so record it even if the browser is gone.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	restart := func(why error) (progressJSON, error) {
-		return progressJSON{}, cmp.Or(s.Store.RemoveUpload(ctx, u.ID), why)
+	if err == nil && p.File != nil {
+		err = s.finish(ctx, adapter, u, *p.File, fresh)
+		if err == nil {
+			return progressJSON{ID: u.ID, Received: u.Size, Done: true}, nil
+		}
+	} else if err == nil {
+		// The checksum states stay: a piece that seemed lost can still arrive.
+		if _, err = hashAt(u, p.Received, adapter.PieceSize()); err == nil {
+			u.Received, u.Unanswered = p.Received, false
+			return progressJSON{ID: u.ID, Received: u.Received}, s.Store.SaveProgress(ctx, u)
+		}
 	}
-	switch {
-	case errors.Is(err, storage.ErrSessionExpired):
-		return restart(errRestart)
-	case errors.Is(err, storage.ErrFull): // next time another account can be chosen
-		return restart(err)
-	case err != nil:
-		return progressJSON{}, err
+	if errors.Is(err, storage.ErrSessionExpired) || errors.Is(err, storage.ErrNotFound) {
+		err = errRestart
 	}
-	state, err := hashAt(u, p.Received, adapter.PieceSize())
-	if err != nil {
-		return restart(err)
+	if p.File != nil && (errors.Is(err, errRestart) || errors.Is(err, errDamaged)) { // it is in the trash
+		err = cmp.Or(s.Store.RemoveFile(ctx, u.AccountID, p.File.ID), err)
 	}
-	if p.File == nil {
-		u.Received, u.HashedFrom, u.Hashes = p.Received, p.Received, state
-		return progressJSON{ID: u.ID, Received: u.Received}, s.Store.SaveProgress(ctx, u)
+	// After ErrFull another account can be chosen.
+	if errors.Is(err, errRestart) || errors.Is(err, errDamaged) || errors.Is(err, storage.ErrFull) {
+		err = cmp.Or(s.Store.RemoveUpload(ctx, u.ID), err)
 	}
+	return progressJSON{}, err
+}
 
-	// A finished session keeps answering with its file, even from the trash.
-	file, err := adapter.Stat(ctx, p.File.ID)
-	if errors.Is(err, storage.ErrNotFound) {
-		return restart(errRestart)
+// finish compares the checksum and gives the file its real name.
+func (s *server) finish(ctx context.Context, adapter storage.Adapter, u store.Upload, file storage.File, fresh bool) (err error) {
+	if !fresh || file.SHA256 == "" {
+		// A finished session keeps answering with its file, whatever happened
+		// to it since.
+		if file, err = adapter.Stat(ctx, file.ID); err != nil {
+			return err
+		}
 	}
+	if file.Name != u.Name+partial { // compared and renamed before, but we never heard
+		return s.Store.FinishUpload(ctx, u, file)
+	}
+	state, err := hashAt(u, u.Size, adapter.PieceSize())
 	if err != nil {
-		return progressJSON{}, err
+		return cmp.Or(adapter.Trash(ctx, file.ID), err)
 	}
 	sum, err := finishHash(state)
 	if err != nil {
-		return progressJSON{}, err
+		return err
 	}
 	if file.Size != u.Size || (file.SHA256 != "" && file.SHA256 != sum) {
 		log.Printf("upload %s: sent %d bytes with checksum %s, stored %d with %s", u.ID, u.Size, sum, file.Size, file.SHA256)
-		// Forget it only once the bad copy is gone, so asking again tries again.
-		if err := adapter.Trash(ctx, file.ID); err != nil && !errors.Is(err, storage.ErrNotFound) {
-			return progressJSON{}, err
-		}
-		if err := s.Store.RemoveFile(ctx, u.AccountID, file.ID); err != nil {
-			return progressJSON{}, err
-		}
-		return restart(errDamaged)
+		return cmp.Or(adapter.Trash(ctx, file.ID), errDamaged)
 	}
 	if file.SHA256 == "" { // says nothing about the copy, so it isn't damage
 		log.Printf("upload %s: stored without a checksum, compared the size only", u.ID)
 	}
-	return progressJSON{ID: u.ID, Received: u.Size, Done: true}, s.Store.FinishUpload(ctx, u, file)
+	if file, err = adapter.Rename(ctx, file.ID, u.Name, u.Modified); err != nil {
+		return err
+	}
+	return s.Store.FinishUpload(ctx, u, file)
 }
 
 func (s *server) cancelUpload(w http.ResponseWriter, r *http.Request) {
-	defer s.uploads.lock(r.PathValue("id"))()
-	if err := s.Store.RemoveUpload(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	defer s.uploads.lock(id)()
+	if u, adapter, err := s.upload(r.Context(), id); err == nil && u.Unanswered {
+		// Tidy up if everything had arrived. If this fails, a file is left with
+		// the partial ending.
+		p, err := adapter.UploadProgress(r.Context(), u.Session, u.Size)
+		if err == nil && p.File != nil {
+			file, err := adapter.Stat(r.Context(), p.File.ID)
+			if err == nil && file.Name == u.Name+partial {
+				_ = adapter.Trash(r.Context(), file.ID)
+			}
+		}
+	}
+	if err := s.Store.RemoveUpload(r.Context(), id); err != nil {
 		internalError(w, "cancel upload", err)
 		return
 	}

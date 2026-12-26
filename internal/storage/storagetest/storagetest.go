@@ -103,6 +103,21 @@ func Run(t *testing.T, connect func(t *testing.T) storage.Adapter) {
 		}
 	})
 
+	t.Run("rename", func(t *testing.T) {
+		a := connect(t)
+		want := upload(t, a, "old.txt", []byte("1"))
+		want.Name = "new.txt"
+		if got, err := a.Rename(t.Context(), want.ID, "new.txt", modified); err != nil || got != want {
+			t.Fatalf("got %+v, %v, want %+v", got, err, want)
+		}
+		if err := a.Trash(t.Context(), want.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Rename(t.Context(), want.ID, "x", modified); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("in the trash: err = %v, want ErrNotFound", err)
+		}
+	})
+
 	t.Run("trash", func(t *testing.T) {
 		a := connect(t)
 		file := upload(t, a, "old.txt", []byte("1"))

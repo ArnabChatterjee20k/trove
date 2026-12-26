@@ -51,6 +51,7 @@ var migrations = []string{
 		session BLOB NOT NULL,
 		started_at INTEGER NOT NULL,
 		received INTEGER NOT NULL DEFAULT 0,
+		unanswered INTEGER NOT NULL DEFAULT 0,
 		hashed_from INTEGER NOT NULL DEFAULT 0,
 		hashes BLOB NOT NULL
 	) STRICT`,

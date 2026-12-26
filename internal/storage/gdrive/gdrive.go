@@ -170,19 +170,57 @@ func (d *Drive) root(ctx context.Context) (string, error) {
 
 // Stat implements storage.Adapter.
 func (d *Drive) Stat(ctx context.Context, id string) (storage.File, error) {
+	resp, err := d.get(ctx, filePath(id))
+	if err != nil {
+		return storage.File{}, err
+	}
+	return d.readFile(ctx, resp)
+}
+
+// Rename implements storage.Adapter.
+func (d *Drive) Rename(ctx context.Context, id, name string, modified time.Time) (storage.File, error) {
+	resp, err := d.patch(ctx, id, map[string]any{"name": name, "modifiedTime": modified.UTC().Format(time.RFC3339Nano)})
+	if err != nil {
+		return storage.File{}, err
+	}
+	return d.readFile(ctx, resp)
+}
+
+func filePath(id string) string {
+	return "/drive/v3/files/" + url.PathEscape(id) + "?" + url.Values{"fields": {"trashed," + fileFields}}.Encode()
+}
+
+// readFile reads the answer to a request for filePath.
+func (d *Drive) readFile(ctx context.Context, resp *http.Response) (storage.File, error) {
+	defer closeBody(resp)
 	var f struct {
 		fileJSON
 		Trashed bool `json:"trashed"`
 	}
-	err := d.getJSON(ctx, "/drive/v3/files/"+url.PathEscape(id), url.Values{"fields": {"trashed," + fileFields}}, &f)
-	if err != nil {
-		return storage.File{}, err
+	if err := json.NewDecoder(resp.Body).Decode(&f); err != nil {
+		return storage.File{}, fmt.Errorf("gdrive: read file: %w", err)
 	}
 	if f.Trashed {
 		return storage.File{}, storage.ErrNotFound
 	}
 	root, err := d.root(ctx)
 	return f.toFile(root), err
+}
+
+func (d *Drive) patch(ctx context.Context, id string, change map[string]any) (*http.Response, error) {
+	body, err := json.Marshal(change)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := d.do(ctx, http.MethodPatch, d.baseURL+filePath(id), body, http.Header{"Content-Type": {"application/json; charset=UTF-8"}})
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer closeBody(resp)
+		return nil, apiError(resp)
+	}
+	return resp, nil
 }
 
 // Open implements storage.Adapter.
@@ -196,16 +234,11 @@ func (d *Drive) Open(ctx context.Context, id string) (io.ReadCloser, int64, erro
 
 // Trash implements storage.Adapter.
 func (d *Drive) Trash(ctx context.Context, id string) error {
-	resp, err := d.do(ctx, http.MethodPatch, d.baseURL+"/drive/v3/files/"+url.PathEscape(id)+"?fields=id",
-		[]byte(`{"trashed":true}`), http.Header{"Content-Type": {"application/json; charset=UTF-8"}})
-	if err != nil {
-		return err
+	resp, err := d.patch(ctx, id, map[string]any{"trashed": true})
+	if err == nil {
+		closeBody(resp)
 	}
-	defer closeBody(resp)
-	if resp.StatusCode != http.StatusOK {
-		return apiError(resp)
-	}
-	return nil
+	return err
 }
 
 // StartUpload implements storage.Adapter. The session is a secret URL: anyone
