@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"trove/internal/storage"
@@ -31,6 +32,7 @@ type server struct {
 	guard    guard
 	signIns  signIns
 	adapters adapters
+	syncs    sync.Map // account ID to its *sync.Mutex
 }
 
 // New serves the API under /api and the web app everywhere else.
@@ -44,6 +46,9 @@ func New(config Config) http.Handler {
 
 	private.HandleFunc("GET /api/accounts", s.listAccounts)
 	private.HandleFunc("DELETE /api/accounts/{id}", s.disconnect)
+	private.HandleFunc("GET /api/accounts/{account}/files/{file}/content", s.download)
+	private.HandleFunc("GET /api/files", s.listFiles)
+	private.HandleFunc("POST /api/sync", s.sync)
 	private.HandleFunc("POST /api/google/connect", s.startSignIn)
 	private.HandleFunc("GET /api/google/callback", s.finishSignIn)
 

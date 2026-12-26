@@ -27,7 +27,7 @@ const (
 	pieceSize  = 256 << 10
 	maxRetries = 4
 	folderMIME = "application/vnd.google-apps.folder"
-	fileFields = "id,name,parents,mimeType,size,modifiedTime,sha256Checksum"
+	fileFields = "id,name,parents,mimeType,size,modifiedTime,sha256Checksum,webViewLink"
 )
 
 // TokenSource returns an access token, refreshing it when needed. A token that
@@ -280,6 +280,7 @@ type fileJSON struct {
 	Size           int64     `json:"size,string"`
 	ModifiedTime   time.Time `json:"modifiedTime"`
 	SHA256Checksum string    `json:"sha256Checksum"`
+	WebViewLink    string    `json:"webViewLink"`
 }
 
 func (f fileJSON) toFile(root string) storage.File {
@@ -289,6 +290,9 @@ func (f fileJSON) toFile(root string) storage.File {
 	}
 	if len(f.Parents) > 0 && f.Parents[0] != root {
 		file.ParentID = f.Parents[0]
+	}
+	if strings.HasPrefix(f.MIMEType, "application/vnd.google-apps.") && !file.IsFolder {
+		file.WebURL = f.WebViewLink
 	}
 	return file
 }

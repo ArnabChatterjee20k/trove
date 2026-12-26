@@ -81,6 +81,9 @@ type File struct {
 	// SHA256 is lowercase hex. Empty for folders and for documents that only
 	// exist online, such as Google Docs.
 	SHA256 string
+	// WebURL is set for documents that only exist online. They can't be
+	// downloaded as they are, only opened there.
+	WebURL string
 }
 
 // Page is one part of a file list.

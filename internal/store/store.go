@@ -39,6 +39,8 @@ var migrations = []string{
 		PRIMARY KEY (account_id, id)
 	) STRICT, WITHOUT ROWID;
 	CREATE INDEX files_by_parent ON files (account_id, parent_id)`,
+	`ALTER TABLE files ADD COLUMN web_url TEXT NOT NULL DEFAULT '';
+	UPDATE accounts SET listed_at = 0`,
 }
 
 // Store is an open database.

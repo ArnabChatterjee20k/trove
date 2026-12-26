@@ -31,7 +31,7 @@ func signIn(t *testing.T, handler http.Handler, cookie *http.Cookie) string {
 func finish(t *testing.T, handler http.Handler, callback string, cookie *http.Cookie, want string) {
 	t.Helper()
 	resp := send(handler, "GET", callback, "", cookie)
-	if got := resp.Header.Get("Location"); got != "/?google="+want {
+	if got := resp.Header.Get("Location"); got != "/accounts?google="+want {
 		t.Fatalf("status %d to %q, want %q", resp.StatusCode, got, want)
 	}
 }

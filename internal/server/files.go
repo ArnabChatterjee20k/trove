@@ -1,0 +1,198 @@
+package server
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"io"
+	"log"
+	"mime"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"trove/internal/catalog"
+	"trove/internal/storage"
+	"trove/internal/store"
+)
+
+type fileJSON struct {
+	AccountID string    `json:"accountId"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	IsFolder  bool      `json:"isFolder"`
+	Size      int64     `json:"size"`
+	Modified  time.Time `json:"modified"`
+	WebURL    string    `json:"webUrl,omitempty"`
+}
+
+type crumbJSON struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// listFiles answers with one folder, or with the top folders of every account
+// together when no folder is given.
+func (s *server) listFiles(w http.ResponseWriter, r *http.Request) {
+	accountID, folderID := r.FormValue("account"), r.FormValue("folder")
+	accountIDs, path := []string{accountID}, []crumbJSON{}
+	var err error
+	if folderID == "" {
+		accountIDs, err = s.accountIDs(r.Context())
+	} else {
+		path, err = s.path(r.Context(), accountID, folderID)
+	}
+	if errors.Is(err, storage.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "This folder is gone. It may have been moved to the trash.")
+		return
+	}
+	files := []fileJSON{}
+	for _, id := range accountIDs {
+		var found []storage.File
+		if err == nil {
+			found, err = s.Store.Folder(r.Context(), id, folderID)
+		}
+		for _, f := range found {
+			files = append(files, fileJSON{id, f.ID, f.Name, f.IsFolder, f.Size, f.Modified, f.WebURL})
+		}
+	}
+	if err != nil {
+		internalError(w, "list files", err)
+		return
+	}
+	slices.SortFunc(files, func(a, b fileJSON) int {
+		if a.IsFolder != b.IsFolder {
+			if a.IsFolder {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(
+			strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)),
+			strings.Compare(a.AccountID+a.ID, b.AccountID+b.ID),
+		)
+	})
+	writeJSON(w, map[string]any{"path": path, "files": files})
+}
+
+func (s *server) accountIDs(ctx context.Context) ([]string, error) {
+	accounts, err := s.Store.Accounts(ctx)
+	ids := make([]string, len(accounts))
+	for i, a := range accounts {
+		ids[i] = a.ID
+	}
+	return ids, err
+}
+
+// path returns the folders from the top down to this one.
+func (s *server) path(ctx context.Context, accountID, folderID string) ([]crumbJSON, error) {
+	const deepest = 200 // stops on a loop; Drive itself allows 100 levels
+	var path []crumbJSON
+	for id := folderID; id != ""; {
+		folder, err := s.Store.File(ctx, accountID, id)
+		if err != nil {
+			return nil, err
+		}
+		if !folder.IsFolder || len(path) == deepest {
+			return nil, storage.ErrNotFound
+		}
+		path = append(path, crumbJSON{folder.ID, folder.Name})
+		id = folder.ParentID
+	}
+	slices.Reverse(path)
+	return path, nil
+}
+
+// sync brings every account's file list up to date.
+func (s *server) sync(w http.ResponseWriter, r *http.Request) {
+	accounts, err := s.Store.Accounts(r.Context())
+	if err != nil {
+		internalError(w, "read accounts", err)
+		return
+	}
+	// A first list of a big account is slow. Finish it even if the page closes.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Minute)
+	defer cancel()
+	problems := make([]string, len(accounts))
+	var wait sync.WaitGroup
+	for i, a := range accounts {
+		wait.Go(func() { problems[i] = s.syncAccount(ctx, a) })
+	}
+	wait.Wait()
+	writeJSON(w, map[string]any{"problems": slices.DeleteFunc(problems, func(p string) bool { return p == "" })})
+}
+
+// syncAccount returns what went wrong, for the owner to read.
+func (s *server) syncAccount(ctx context.Context, a store.ConnectedAccount) string {
+	lock, _ := s.syncs.LoadOrStore(a.ID, new(sync.Mutex))
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
+
+	adapter, err := s.adapter(a)
+	if err == nil {
+		err = catalog.Sync(ctx, s.Store, a.ID, adapter, s.Now())
+	}
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, storage.ErrUnauthorized):
+		return "Google signed " + a.Email + " out. Connect it again on the Accounts page."
+	}
+	log.Printf("sync account %s: %v", a.ID, err)
+	return "Couldn't update the files of " + a.Email + ". This list may be out of date."
+}
+
+// download passes a file through without storing it.
+func (s *server) download(w http.ResponseWriter, r *http.Request) {
+	accountID, fileID := r.PathValue("account"), r.PathValue("file")
+	file, err := s.Store.File(r.Context(), accountID, fileID)
+	if err == nil && (file.IsFolder || file.WebURL != "") {
+		writeError(w, http.StatusConflict, "This can't be downloaded as a file.")
+		return
+	}
+	var content io.ReadCloser
+	if err == nil {
+		content, err = s.open(r.Context(), accountID, fileID)
+	}
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		writeError(w, http.StatusNotFound, "This file is gone. It may have been deleted.")
+		return
+	case errors.Is(err, storage.ErrUnauthorized):
+		writeError(w, http.StatusConflict, "Google signed this account out. Connect it again on the Accounts page.")
+		return
+	case err != nil:
+		internalError(w, "download", err)
+		return
+	}
+	defer func() { _ = content.Close() }()
+
+	// Always a download with a neutral type, so a stored web page can't run here.
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Name}))
+	w.Header().Set("Content-Length", strconv.FormatInt(file.Size, 10))
+	w.Header().Set("Cache-Control", "no-store")
+	if n, err := io.Copy(w, content); err != nil || n != file.Size {
+		log.Printf("download stopped after %d of %d bytes: %v", n, file.Size, err)
+		panic(http.ErrAbortHandler) // breaks the connection, so the browser reports a failed download
+	}
+}
+
+func (s *server) open(ctx context.Context, accountID, fileID string) (io.ReadCloser, error) {
+	accounts, err := s.Store.Accounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(accounts, func(a store.ConnectedAccount) bool { return a.ID == accountID })
+	if i < 0 {
+		return nil, storage.ErrNotFound
+	}
+	adapter, err := s.adapter(accounts[i])
+	if err != nil {
+		return nil, err
+	}
+	return adapter.Open(ctx, fileID)
+}

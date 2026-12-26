@@ -67,6 +67,7 @@ type metadata struct {
 	Size           string    `json:"size,omitempty"`
 	ModifiedTime   time.Time `json:"modifiedTime"`
 	SHA256Checksum string    `json:"sha256Checksum,omitempty"`
+	WebViewLink    string    `json:"webViewLink,omitempty"`
 }
 
 type upload struct {
@@ -131,6 +132,11 @@ func (g *Google) AddFolder(name, parent string) string {
 	return g.add(metadata{Name: name, MIMEType: folderMIME, Parents: parents(parent)}, nil)
 }
 
+// AddDoc makes a Google Doc, which has no content to download.
+func (g *Google) AddDoc(name, link string) string {
+	return g.add(metadata{Name: name, MIMEType: "application/vnd.google-apps.document", WebViewLink: link}, nil)
+}
+
 // AddFileIn is AddFile for another folder.
 func (g *Google) AddFileIn(parent, name string, content []byte) string {
 	return g.add(metadata{Name: name, MIMEType: "application/octet-stream", Parents: parents(parent)}, content)
@@ -148,6 +154,14 @@ func (g *Google) add(meta metadata, content []byte) string {
 	defer g.mu.Unlock()
 	meta.ModifiedTime = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	return g.store(meta, content).meta.ID
+}
+
+// Truncate loses the end of a file's content without changing its size.
+func (g *Google) Truncate(id string, size int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	f := g.find(id)
+	f.content = f.content[:size]
 }
 
 // Rename changes a file's name.
@@ -361,7 +375,7 @@ func (g *Google) uploadPiece(w http.ResponseWriter, r *http.Request) {
 func (g *Google) store(meta metadata, content []byte) *file {
 	sum := sha256.Sum256(content)
 	meta.ID = g.newID("file")
-	if meta.MIMEType != folderMIME {
+	if !strings.HasPrefix(meta.MIMEType, "application/vnd.google-apps.") {
 		meta.Size = strconv.Itoa(len(content))
 		meta.SHA256Checksum = hex.EncodeToString(sum[:])
 	}
